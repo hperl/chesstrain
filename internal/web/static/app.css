@@ -96,7 +96,7 @@ progress { width: 100%; accent-color: var(--good); }
 .swatch.red { background: #882020; }
 .swatch.yellow { background: #e68f00; }
 .swatch.blue { background: #003088; }
-.swatch.paleblue { background: #00309966; }
+.swatch.paleblue { background: #2f9bffcc; }
 .symbols { display: grid; grid-template-columns: 4rem 1fr; gap: 0.2rem 0.8rem; }
 .symbols dt { font-weight: 700; text-align: center; }
 .symbols dd { margin: 0; }

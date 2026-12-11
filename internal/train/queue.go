@@ -81,22 +81,79 @@ func unseenCount(r *rep.Repertoire, l *rep.Line, cards map[rep.CardKey]srs.Card)
 	return n
 }
 
-// linesLeft estimates how many more lines the session holds after the current one: lines with a due card, plus
-// lines with unseen cards until today's new-card limit would be used up.
+// linesLeft estimates how many more lines the session holds after the current one. Due cards are covered greedily
+// (the line with the most uncovered due cards first, as pick does), since one line clears every due card on it;
+// then lines with unseen cards follow until today's new-card limit would be used up.
 func linesLeft(r *rep.Repertoire, chapter int, current string, cards map[rep.CardKey]srs.Card, newLeft int, now time.Time) int {
-	left := 0
+	var scope []*rep.Line
+	uncovered := map[rep.CardKey]bool{}
 	seenNew := map[rep.CardKey]bool{}
 	for i := range r.Lines {
 		l := &r.Lines[i]
-		if !inScope(chapter, l) || l.ID == current {
+		if !inScope(chapter, l) {
 			continue
 		}
-		if dueCount(r, l, cards, now) > 0 {
-			left++
-			continue
+		for _, node := range l.Nodes {
+			if !node.Own {
+				continue
+			}
+			k := node.Card(r.Side)
+			c, ok := cards[k]
+			switch {
+			case l.ID == current:
+				seenNew[k] = !ok || seenNew[k]
+			case ok && srs.IsDue(c, now):
+				uncovered[k] = true
+			}
 		}
-		if len(seenNew) >= newLeft {
-			continue
+		if l.ID != current {
+			scope = append(scope, l)
+		}
+	}
+	// The current line clears its own due cards.
+	if l := findLine(r, current); l != nil {
+		for _, node := range l.Nodes {
+			if node.Own {
+				delete(uncovered, node.Card(r.Side))
+			}
+		}
+	}
+	left := 0
+	for len(uncovered) > 0 {
+		var best *rep.Line
+		most := 0
+		for _, l := range scope {
+			n := 0
+			for _, node := range l.Nodes {
+				if node.Own && uncovered[node.Card(r.Side)] {
+					n++
+				}
+			}
+			if n > most {
+				best, most = l, n
+			}
+		}
+		if best == nil {
+			break
+		}
+		for _, node := range best.Nodes {
+			if node.Own {
+				delete(uncovered, node.Card(r.Side))
+			}
+		}
+		left++
+	}
+	newCount := 0
+	for k, unseen := range seenNew {
+		if unseen {
+			newCount++
+		} else {
+			delete(seenNew, k)
+		}
+	}
+	for _, l := range scope {
+		if newCount >= newLeft {
+			break
 		}
 		fresh := false
 		for _, node := range l.Nodes {
@@ -106,6 +163,7 @@ func linesLeft(r *rep.Repertoire, chapter int, current string, cards map[rep.Car
 			k := node.Card(r.Side)
 			if _, ok := cards[k]; !ok && !seenNew[k] {
 				seenNew[k], fresh = true, true
+				newCount++
 			}
 		}
 		if fresh {
@@ -113,4 +171,13 @@ func linesLeft(r *rep.Repertoire, chapter int, current string, cards map[rep.Car
 		}
 	}
 	return left
+}
+
+func findLine(r *rep.Repertoire, id string) *rep.Line {
+	for i := range r.Lines {
+		if r.Lines[i].ID == id {
+			return &r.Lines[i]
+		}
+	}
+	return nil
 }

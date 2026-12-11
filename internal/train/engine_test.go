@@ -13,6 +13,7 @@ import (
 	"github.com/hperl/chesstrain/internal/rep"
 	"github.com/hperl/chesstrain/internal/srs"
 	"github.com/hperl/chesstrain/internal/store"
+	"github.com/hperl/chesstrain/repertoire"
 )
 
 // mini.pgn (White): line 0 = d4 d5 Bf4 Nf6 e3 e6 Nf3 $16, line 1 = d4 d5 Bf4 c5 e3 Nc6 $14 (both "Mini A"),
@@ -417,5 +418,20 @@ func TestHome(t *testing.T) {
 	want := []ChapterProgress{{Index: 0, Name: "Mini A", Learned: 2, Total: 5}, {Index: 1, Name: "Mini B", Learned: 1, Total: 2}}
 	if s.Side != "white" || s.Due != 1 || s.NewToday != 2 || !reflect.DeepEqual(s.Chapters, want) {
 		t.Fatalf("home: %+v", s)
+	}
+}
+
+func TestLineCountEstimate(t *testing.T) {
+	f := newFixture(t)
+	r, err := rep.Load("white", repertoire.White())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.e.Reps = map[rep.Side]*rep.Repertoire{"white": r}
+	v := f.must(f.e.Start("white", -1))
+	v = f.must(f.e.Move(0, f.expected(t))) // 1.d4 learned: due again soon, and in every line
+	// The current line covers 1.d4; at most one more line per remaining new card (10 per day, 1 used).
+	if v.LineCount > 1+9 {
+		t.Fatalf("LineCount = %d after the first move, want at most 10", v.LineCount)
 	}
 }

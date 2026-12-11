@@ -12,7 +12,12 @@ if (boardEl) {
     movable: { free: false, showDests: true, events: { after: onMove } },
     premovable: { enabled: false },
     draggable: { enabled: true, showGhost: true },
-    drawable: { enabled: true, visible: true },
+    drawable: {
+      enabled: true,
+      visible: true,
+      // The hint ("play this move") must stand out from the study's own dark-blue plan-switch arrows.
+      brushes: { paleBlue: { key: 'pb', color: '#2f9bff', opacity: 0.8, lineWidth: 15 } },
+    },
   });
 
   function data() {

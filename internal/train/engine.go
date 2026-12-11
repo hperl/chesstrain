@@ -214,12 +214,7 @@ func (e *Engine) line(s *Session) (*rep.Repertoire, *rep.Line) {
 	if r == nil {
 		return nil, nil
 	}
-	for i := range r.Lines {
-		if r.Lines[i].ID == s.LineID {
-			return r, &r.Lines[i]
-		}
-	}
-	return r, nil
+	return r, findLine(r, s.LineID)
 }
 
 func (e *Engine) newLeft(side rep.Side, now time.Time) (int, error) {
