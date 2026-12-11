@@ -463,3 +463,28 @@ func TestStaleViewFromEarlierPassIgnored(t *testing.T) {
 		t.Fatalf("stale view graded the recall: reps %d → %d, view %+v", before.Reps, after.Reps, got)
 	}
 }
+
+// Every step re-renders; with the whole Black repertoire due (coming back after a break) it must stay quick.
+func TestRenderFastWithManyDue(t *testing.T) {
+	f := newFixture(t)
+	r, err := rep.Load("black", repertoire.Black())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.e.Reps = map[rep.Side]*rep.Repertoire{"black": r}
+	for k := range r.CardLines {
+		c := srs.Card{Due: f.now.Add(-time.Hour), Stability: 5, Difficulty: 5, ScheduledDays: 5, Reps: 3,
+			State: fsrs.Review, LastReview: f.now.Add(-120 * time.Hour)}
+		if err := f.s.SaveReview(k, c, fsrs.ReviewLog{Rating: fsrs.Good, Review: c.LastReview}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.must(f.e.Start("black", -1))
+	start := time.Now()
+	for range 5 {
+		f.must(f.e.Current())
+	}
+	if per := time.Since(start) / 5; per > 60*time.Millisecond {
+		t.Fatalf("Current() takes %v with every card due, want under 60ms", per)
+	}
+}

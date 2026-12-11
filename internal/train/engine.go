@@ -36,6 +36,7 @@ type Session struct {
 	Mode      Mode
 	ReviewPly int
 	LinesDone int
+	LinesLeft int    // estimated when the line starts; recomputing it on every step is too slow
 	Flash     string // symbol of the move just drilled, shown once
 	Message   string
 
@@ -251,6 +252,7 @@ func (e *Engine) nextLine(s *Session) error {
 		return nil
 	}
 	s.LineID = r.Lines[i].ID
+	s.LinesLeft = linesLeft(r, s.Chapter, s.LineID, cards, newLeft, now)
 	s.Mode, err = e.modeAt(s.Side, &r.Lines[i], 0)
 	return err
 }
@@ -317,15 +319,6 @@ func (e *Engine) render(s *Session) (View, error) {
 	if line == nil || s.Ply > len(line.Nodes) {
 		return View{Mode: ModeDone}, e.Store.ClearSession()
 	}
-	now := e.Now()
-	cards, err := e.Store.Cards(s.Side)
-	if err != nil {
-		return View{}, err
-	}
-	newLeft, err := e.newLeft(s.Side, now)
-	if err != nil {
-		return View{}, err
-	}
 	nodes := line.Nodes
 	v := summary(s, View{
 		Seq:         s.Seq,
@@ -337,7 +330,7 @@ func (e *Engine) render(s *Session) (View, error) {
 		Mode:        s.Mode,
 		Message:     s.Message,
 	})
-	v.LineCount = v.LineNo + linesLeft(r, s.Chapter, s.LineID, cards, newLeft, now)
+	v.LineCount = v.LineNo + s.LinesLeft
 	at := func(ply int) {
 		v.FEN, v.LastMove = rep.StartFEN(), nil
 		if ply > 0 {
