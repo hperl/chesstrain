@@ -197,16 +197,39 @@ func (e *Engine) load() (*Session, error) {
 		// An unreadable session (e.g. from an older version) is dropped, not fatal.
 		return nil, e.Store.ClearSession()
 	}
+	if s.Mode == ModeDone {
+		return &s, nil
+	}
+	r, line := e.line(&s)
+	if r == nil {
+		return nil, e.Store.ClearSession()
+	}
+	if line == nil || s.Ply > len(line.Nodes) {
+		// The studies were rebuilt and the line is gone: go on with the next line in the same scope.
+		if s.Chapter >= len(r.Chapters) {
+			s.Chapter = -1
+		}
+		if err := e.nextLine(&s); err != nil {
+			return nil, err
+		}
+		if err := e.save(&s); err != nil {
+			return nil, err
+		}
+	}
 	return &s, nil
 }
 
-func (e *Engine) persist(s *Session) (View, error) {
+func (e *Engine) save(s *Session) error {
 	s.Seq++
 	b, err := json.Marshal(s)
 	if err != nil {
-		return View{}, err
+		return err
 	}
-	if err := e.Store.SaveSession(b); err != nil {
+	return e.Store.SaveSession(b)
+}
+
+func (e *Engine) persist(s *Session) (View, error) {
+	if err := e.save(s); err != nil {
 		return View{}, err
 	}
 	return e.render(s)

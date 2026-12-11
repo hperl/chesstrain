@@ -351,18 +351,27 @@ func TestStaleMoveIgnored(t *testing.T) {
 
 func TestSessionLineGone(t *testing.T) {
 	f := newFixture(t)
-	if err := f.s.SaveSession([]byte(`{"Side":"white","Chapter":-1,"LineID":"0:a2a4","Ply":1,"Mode":"auto"}`)); err != nil {
+	// A session saved before the studies were rebuilt: its line is gone. Training continues in the same scope.
+	if err := f.s.SaveSession([]byte(`{"Seq":7,"Side":"white","Chapter":1,"LineID":"0:a2a4","Ply":1,"Mode":"auto","Reviewed":3,"Correct":2}`)); err != nil {
 		t.Fatal(err)
 	}
 	v := f.must(f.e.Current())
-	if v.Mode != ModeDone {
-		t.Fatalf("mode %s, want done", v.Mode)
+	if v.Mode != ModeLearn || v.ChapterName != "Mini B" || v.Ply != 0 || v.Reviewed != 3 || v.Correct != 2 {
+		t.Fatalf("after the line vanished: %+v", v)
+	}
+	if again := f.must(f.e.Current()); !reflect.DeepEqual(again, v) {
+		t.Fatalf("the fresh line was not saved: %+v", again)
+	}
+
+	// A side that is no longer loaded ends the session.
+	if err := f.s.SaveSession([]byte(`{"Side":"black","Chapter":-1,"LineID":"0:e2e4","Mode":"auto"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if v := f.must(f.e.Current()); v.Mode != ModeDone {
+		t.Fatalf("unknown side: mode %s, want done", v.Mode)
 	}
 	if b, _ := f.s.LoadSession(); b != nil {
 		t.Fatalf("session not cleared: %s", b)
-	}
-	if v := f.must(f.e.Current()); v.Mode != ModeDone {
-		t.Fatalf("no session: mode %s", v.Mode)
 	}
 }
 
