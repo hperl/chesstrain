@@ -52,7 +52,7 @@ if (boardEl) {
     htmx.ajax('POST', '/train/move', {
       target: '#train',
       swap: 'outerHTML',
-      values: { ply: d.ply, uci },
+      values: { seq: d.seq, uci },
     });
   }
 

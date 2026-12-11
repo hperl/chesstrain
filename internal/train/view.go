@@ -30,6 +30,7 @@ func AnnotationsVisible(m Mode) bool {
 
 // View is everything the page needs to draw the board and the panel.
 type View struct {
+	Seq                  int // pass back with Advance, Move and NextLine
 	Side, ChapterName    string
 	LineNo, LineCount    int
 	FEN, Orientation     string

@@ -1,4 +1,4 @@
-{{define "board"}}<div id="train" class="panel" data-fen="{{.FEN}}" data-orientation="{{.Orientation}}" data-turn="{{turn .FEN}}" data-lastmove="{{join .LastMove}}" data-dests="{{json .Dests}}" data-shapes="{{shapes .Shapes}}" data-ply="{{.Ply}}" data-mode="{{.Mode}}" data-movable="{{movable .Mode}}">
+{{define "board"}}<div id="train" class="panel" data-fen="{{.FEN}}" data-orientation="{{.Orientation}}" data-turn="{{turn .FEN}}" data-lastmove="{{join .LastMove}}" data-dests="{{json .Dests}}" data-shapes="{{shapes .Shapes}}" data-ply="{{.Ply}}" data-seq="{{.Seq}}" data-mode="{{.Mode}}" data-movable="{{movable .Mode}}">
 {{- if eq .Mode "done"}}
   <h2>{{if .Side}}Done for now{{else}}Nothing to train{{end}}</h2>
   {{if .Side}}<p>Reviewed {{.Reviewed}}, correct {{.Correct}}, new learned {{.Learned}}.</p>{{end}}
@@ -16,18 +16,18 @@
   {{- if .Note}}<p class="note">{{.Note}}</p>{{end}}
   {{- if eq .Mode "lineend"}}
   <p class="buttons">
-    <button class="primary" hx-post="/train/next" hx-target="#train" hx-swap="outerHTML">Next line</button>
+    <button class="primary" hx-post="/train/next" hx-vals='{"seq": {{.Seq}}}' hx-target="#train" hx-swap="outerHTML">Next line</button>
     <button hx-get="/train/review?ply={{.Ply}}" hx-target="#train" hx-swap="outerHTML">Review line</button>
   </p>
   {{- else if eq .Mode "review"}}
   <p class="buttons">
     <button id="review-prev" hx-get="/train/review?ply={{add .ReviewPly -1}}" hx-target="#train" hx-swap="outerHTML" {{if eq .ReviewPly 0}}disabled{{end}}>◀</button>
     <button id="review-next" hx-get="/train/review?ply={{add .ReviewPly 1}}" hx-target="#train" hx-swap="outerHTML" {{if eq .ReviewPly .ReviewMax}}disabled{{end}}>▶</button>
-    <button class="primary" hx-post="/train/next" hx-target="#train" hx-swap="outerHTML">Next line</button>
+    <button class="primary" hx-post="/train/next" hx-vals='{"seq": {{.Seq}}}' hx-target="#train" hx-swap="outerHTML">Next line</button>
   </p>
   {{- end}}
   {{- if .AutoAdvance}}
-  <div hx-post="/train/advance" hx-vals='{"ply": {{.Ply}}}' hx-trigger="load delay:{{delay .}}" hx-target="#train" hx-swap="outerHTML"></div>
+  <div hx-post="/train/advance" hx-vals='{"seq": {{.Seq}}}' hx-trigger="load delay:{{delay .}}" hx-target="#train" hx-swap="outerHTML"></div>
   {{- end}}
 {{- end}}
 </div>{{end}}

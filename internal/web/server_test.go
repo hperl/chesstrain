@@ -113,12 +113,12 @@ func TestStartAndMove(t *testing.T) {
 	if attr(t, page, "data-mode") != "learn" || attr(t, page, "data-ply") != "0" {
 		t.Fatalf("start page:\n%s", page)
 	}
-	_, frag := v.do("POST", "/train/move", url.Values{"ply": {"0"}, "uci": {"d2d4"}})
+	_, frag := v.do("POST", "/train/move", url.Values{"seq": {attr(t, page, "data-seq")}, "uci": {"d2d4"}})
 	if attr(t, frag, "data-mode") != "auto" || !strings.Contains(frag, `hx-post="/train/advance"`) ||
 		!strings.Contains(frag, "load delay:500ms") || strings.Contains(frag, "<html") {
 		t.Fatalf("after move:\n%s", frag)
 	}
-	_, frag = v.do("POST", "/train/advance", url.Values{"ply": {"1"}})
+	_, frag = v.do("POST", "/train/advance", url.Values{"seq": {attr(t, frag, "data-seq")}})
 	if attr(t, frag, "data-ply") != "2" || attr(t, frag, "data-mode") != "learn" {
 		t.Fatalf("after advance:\n%s", frag)
 	}
@@ -147,8 +147,8 @@ func TestDrillFragmentHasNoComments(t *testing.T) {
 
 func TestReloadKeepsPosition(t *testing.T) {
 	v := newEnv(t)
-	v.do("POST", "/train/white", url.Values{})
-	v.do("POST", "/train/move", url.Values{"ply": {"0"}, "uci": {"d2d4"}})
+	_, page := v.do("POST", "/train/white", url.Values{})
+	v.do("POST", "/train/move", url.Values{"seq": {attr(t, page, "data-seq")}, "uci": {"d2d4"}})
 	_, a := v.do("GET", "/train", nil)
 	_, b := v.do("GET", "/train", nil)
 	if attr(t, a, "data-fen") != attr(t, b, "data-fen") || attr(t, a, "data-ply") != "1" || attr(t, b, "data-ply") != "1" {
@@ -174,7 +174,8 @@ func TestBadInput(t *testing.T) {
 	}{
 		{"POST", "/train/green", url.Values{}, 400},
 		{"POST", "/train/white", url.Values{"chapter": {"9"}}, 400},
-		{"POST", "/train/move", url.Values{"ply": {"x"}, "uci": {"d2d4"}}, 400},
+		{"POST", "/train/move", url.Values{"seq": {"x"}, "uci": {"d2d4"}}, 400},
+		{"POST", "/train/next", url.Values{}, 400},
 		{"POST", "/settings", url.Values{"new_per_day": {"0"}}, 400},
 	} {
 		if code, _ := v.do(tc.method, tc.path, tc.form); code != tc.want {

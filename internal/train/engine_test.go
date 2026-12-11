@@ -89,6 +89,16 @@ func (f *fixture) expected(t *testing.T) string {
 	return line.Nodes[s.Ply].UCI
 }
 
+// seq is the current session's sequence number, for calls made from an up-to-date view.
+func (f *fixture) seq() int {
+	f.t.Helper()
+	s, err := f.e.load()
+	if err != nil || s == nil {
+		f.t.Fatalf("no session: %v", err)
+	}
+	return s.Seq
+}
+
 func (f *fixture) must(v View, err error) View {
 	f.t.Helper()
 	if err != nil {
@@ -106,9 +116,9 @@ func (f *fixture) play(t *testing.T, v View, check func(View)) View {
 		}
 		switch v.Mode {
 		case ModeLearn, ModeDrill, ModeWrong:
-			v = f.must(f.e.Move(v.Ply, f.expected(t)))
+			v = f.must(f.e.Move(v.Seq, f.expected(t)))
 		case ModeAuto:
-			v = f.must(f.e.Advance(v.Ply))
+			v = f.must(f.e.Advance(v.Seq))
 		default:
 			return v
 		}
@@ -162,8 +172,8 @@ func TestLearnShowsHintAndAnnotations(t *testing.T) {
 	if len(v.Dests["d2"]) == 0 {
 		t.Fatalf("learn view has no legal moves: %v", v.Dests)
 	}
-	v = f.must(f.e.Move(0, "d2d4"))
-	v = f.must(f.e.Advance(v.Ply)) // 1...d5
+	v = f.must(f.e.Move(f.seq(), "d2d4"))
+	v = f.must(f.e.Advance(v.Seq)) // 1...d5
 	if v.Mode != ModeLearn || v.Ply != 2 {
 		t.Fatalf("at Bf4: mode %s ply %d", v.Mode, v.Ply)
 	}
@@ -186,7 +196,7 @@ func TestWrongMoveOneGuess(t *testing.T) {
 	if v.Mode != ModeDrill {
 		t.Fatalf("start mode %s", v.Mode)
 	}
-	v = f.must(f.e.Move(0, "e2e4"))
+	v = f.must(f.e.Move(v.Seq, "e2e4"))
 	if v.Mode != ModeWrong || v.Message == "" || v.Ply != 0 ||
 		!hasShape(v, rep.Shape{Brush: "paleBlue", Orig: "d2", Dest: "d4"}) ||
 		!hasShape(v, rep.Shape{Brush: "green", Orig: "c1", Dest: "f4"}) || !slices.Contains(v.Comments, "Own comment d4.") {
@@ -196,11 +206,11 @@ func TestWrongMoveOneGuess(t *testing.T) {
 	if c1.State != fsrs.Relearning || c1.Lapses != 1 {
 		t.Fatalf("after wrong: %+v", c1)
 	}
-	f.must(f.e.Move(0, "g1f3"))
+	f.must(f.e.Move(f.seq(), "g1f3"))
 	if c2, _ := f.stored(t, k); c2.Reps != c1.Reps || c2.Lapses != 1 {
 		t.Fatalf("second wrong move graded again: %+v", c2)
 	}
-	v = f.must(f.e.Move(0, "d2d4"))
+	v = f.must(f.e.Move(f.seq(), "d2d4"))
 	if v.Mode != ModeAuto || v.Ply != 1 || len(v.Shapes) > 0 {
 		t.Fatalf("after the right move: %+v", v)
 	}
@@ -215,13 +225,13 @@ func TestLineEndPauses(t *testing.T) {
 	if end.Mode != ModeLineEnd || end.Eval != "±" || end.Ply != 7 {
 		t.Fatalf("line end: %+v", end)
 	}
-	if v := f.must(f.e.Advance(end.Ply)); !reflect.DeepEqual(v, end) {
+	if v := f.must(f.e.Advance(end.Seq)); !reflect.DeepEqual(v, end) {
 		t.Fatalf("Advance moved past the line end: %+v", v)
 	}
 	if v := f.must(f.e.Current()); !reflect.DeepEqual(v, end) {
 		t.Fatalf("Current differs at line end: %+v", v)
 	}
-	if v := f.must(f.e.NextLine()); v.Mode == ModeLineEnd || v.Ply != 0 || v.LineNo != 2 {
+	if v := f.must(f.e.NextLine(end.Seq)); v.Mode == ModeLineEnd || v.Ply != 0 || v.LineNo != 2 {
 		t.Fatalf("NextLine: %+v", v)
 	}
 }
@@ -266,13 +276,13 @@ func TestNewCap(t *testing.T) {
 		t.Fatalf("first line: %+v", end)
 	}
 	f.now = f.now.Add(10 * time.Minute)
-	v := f.must(f.e.NextLine()) // the recall of Nf3 is due
+	v := f.must(f.e.NextLine(end.Seq)) // the recall of Nf3 is due
 	s, _ := f.e.load()
 	if s.LineID != f.r.Lines[0].ID {
 		t.Fatalf("recall line: %q", s.LineID)
 	}
 	f.play(t, v, nil)
-	if v := f.must(f.e.NextLine()); v.Mode != ModeDone || v.Learned != 1 || v.Reviewed != 1 || v.Correct != 1 {
+	if v := f.must(f.e.NextLine(f.seq())); v.Mode != ModeDone || v.Learned != 1 || v.Reviewed != 1 || v.Correct != 1 {
 		t.Fatalf("cap reached and nothing due, want done with summary: %+v", v)
 	}
 }
@@ -281,7 +291,7 @@ func TestRecallAfterLearn(t *testing.T) {
 	f := newFixture(t)
 	f.play(t, f.must(f.e.Start("white", -1)), nil)
 	f.now = f.now.Add(10 * time.Minute)
-	if v := f.must(f.e.NextLine()); v.Mode != ModeDrill || v.Ply != 0 {
+	if v := f.must(f.e.NextLine(f.seq())); v.Mode != ModeDrill || v.Ply != 0 {
 		t.Fatalf("learned card did not come back as drill: %+v", v)
 	}
 }
@@ -310,9 +320,9 @@ func TestAutoPlaysKnownMoves(t *testing.T) {
 func TestSessionRoundTrip(t *testing.T) {
 	f := newFixture(t)
 	v := f.must(f.e.Start("white", -1))
-	v = f.must(f.e.Move(0, "d2d4"))
-	v = f.must(f.e.Advance(v.Ply))
-	v = f.must(f.e.Move(v.Ply, "e2e4")) // wrong
+	v = f.must(f.e.Move(v.Seq, "d2d4"))
+	v = f.must(f.e.Advance(v.Seq))
+	v = f.must(f.e.Move(v.Seq, "e2e4")) // wrong
 	e2 := &Engine{Reps: f.e.Reps, Store: f.s, Now: f.e.Now}
 	if got := f.must(e2.Current()); !reflect.DeepEqual(got, v) {
 		t.Fatalf("after restart:\n got %+v\nwant %+v", got, v)
@@ -321,20 +331,20 @@ func TestSessionRoundTrip(t *testing.T) {
 
 func TestStaleMoveIgnored(t *testing.T) {
 	f := newFixture(t)
-	f.must(f.e.Start("white", -1))
-	v := f.must(f.e.Move(0, "d2d4"))
+	start := f.must(f.e.Start("white", -1))
+	v := f.must(f.e.Move(start.Seq, "d2d4"))
 	c1, _ := f.stored(t, f.card(0, 0))
-	again := f.must(f.e.Move(0, "d2d4"))
+	again := f.must(f.e.Move(start.Seq, "d2d4"))
 	if !reflect.DeepEqual(again, v) {
 		t.Fatalf("stale move changed the view: %+v", again)
 	}
-	if again := f.must(f.e.Move(0, "e2e4")); !reflect.DeepEqual(again, v) {
+	if again := f.must(f.e.Move(start.Seq, "e2e4")); !reflect.DeepEqual(again, v) {
 		t.Fatalf("stale wrong move changed the view: %+v", again)
 	}
 	if c2, _ := f.stored(t, f.card(0, 0)); c2.Reps != c1.Reps {
 		t.Fatalf("stale move was graded: %+v", c2)
 	}
-	if again := f.must(f.e.Advance(v.Ply + 1)); !reflect.DeepEqual(again, v) {
+	if again := f.must(f.e.Advance(v.Seq + 1)); !reflect.DeepEqual(again, v) {
 		t.Fatalf("stale advance changed the view: %+v", again)
 	}
 }
@@ -399,7 +409,7 @@ func TestReview(t *testing.T) {
 	if v = f.must(f.e.Review(99)); v.ReviewPly != 7 || v.Eval != "±" || v.FEN != end.FEN {
 		t.Fatalf("review clamps to the end: %+v", v)
 	}
-	if v := f.must(f.e.NextLine()); v.Mode == ModeReview || v.Ply != 0 {
+	if v := f.must(f.e.NextLine(f.seq())); v.Mode == ModeReview || v.Ply != 0 {
 		t.Fatalf("NextLine from review: %+v", v)
 	}
 }
@@ -429,9 +439,27 @@ func TestLineCountEstimate(t *testing.T) {
 	}
 	f.e.Reps = map[rep.Side]*rep.Repertoire{"white": r}
 	v := f.must(f.e.Start("white", -1))
-	v = f.must(f.e.Move(0, f.expected(t))) // 1.d4 learned: due again soon, and in every line
+	v = f.must(f.e.Move(v.Seq, f.expected(t))) // 1.d4 learned: due again soon, and in every line
 	// The current line covers 1.d4; at most one more line per remaining new card (10 per day, 1 used).
 	if v.LineCount > 1+9 {
 		t.Fatalf("LineCount = %d after the first move, want at most 10", v.LineCount)
+	}
+}
+
+// A device left on an old view (same ply, earlier pass of the line) must not grade the current card.
+func TestStaleViewFromEarlierPassIgnored(t *testing.T) {
+	f := newFixture(t)
+	stale := f.must(f.e.Start("white", -1)) // learn view at ply 0, shows the hint
+	f.play(t, stale, nil)
+	f.now = f.now.Add(10 * time.Minute)
+	v := f.must(f.e.NextLine(f.seq())) // the recall: same line, ply 0, drill
+	if v.Mode != ModeDrill || v.Ply != 0 {
+		t.Fatalf("recall: %+v", v)
+	}
+	before, _ := f.stored(t, f.card(0, 0))
+	got := f.must(f.e.Move(stale.Seq, "d2d4")) // posted from the stale learn view
+	after, _ := f.stored(t, f.card(0, 0))
+	if after.Reps != before.Reps || !reflect.DeepEqual(got, v) {
+		t.Fatalf("stale view graded the recall: reps %d → %d, view %+v", before.Reps, after.Reps, got)
 	}
 }

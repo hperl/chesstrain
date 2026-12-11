@@ -28,6 +28,7 @@ type CardStore interface {
 // Session is the persisted state of the training in progress. It is saved after every change, so a reload or a
 // second device continues where the last one stopped.
 type Session struct {
+	Seq       int // incremented on every change; a request made from an older view is stale
 	Side      rep.Side
 	Chapter   int // -1 = the whole side
 	LineID    string
@@ -82,13 +83,13 @@ func (e *Engine) Current() (View, error) {
 	return e.render(s)
 }
 
-// Advance plays the automatic move at ply. A request for any other ply, or when no automatic move is pending, is
-// stale (a double tap, a second device) and returns the current view unchanged.
-func (e *Engine) Advance(ply int) (View, error) {
+// Advance plays the pending automatic move. seq is the Seq of the view the request comes from; a request from any
+// other view (a double tap, a second device, an old tab) is stale and returns the current view unchanged.
+func (e *Engine) Advance(seq int) (View, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s, err := e.load()
-	if err != nil || s == nil || s.Mode != ModeAuto || s.Ply != ply {
+	if err != nil || s == nil || s.Seq != seq || s.Mode != ModeAuto {
 		return e.renderOr(s, err)
 	}
 	_, line := e.line(s)
@@ -103,19 +104,20 @@ func (e *Engine) Advance(ply int) (View, error) {
 	return e.persist(s)
 }
 
-// Move answers the question at ply with a UCI move. Stale requests return the current view unchanged.
-func (e *Engine) Move(ply int, uci string) (View, error) {
+// Move answers the current question with a UCI move, made from the view with this seq. Stale requests return the
+// current view unchanged.
+func (e *Engine) Move(seq int, uci string) (View, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s, err := e.load()
-	if err != nil || s == nil || s.Ply != ply || (s.Mode != ModeLearn && s.Mode != ModeDrill && s.Mode != ModeWrong) {
+	if err != nil || s == nil || s.Seq != seq || (s.Mode != ModeLearn && s.Mode != ModeDrill && s.Mode != ModeWrong) {
 		return e.renderOr(s, err)
 	}
 	_, line := e.line(s)
-	if line == nil || ply >= len(line.Nodes) {
+	if line == nil || s.Ply >= len(line.Nodes) {
 		return e.render(s)
 	}
-	n := line.Nodes[ply]
+	n := line.Nodes[s.Ply]
 	k := n.Card(s.Side)
 	if uci == n.UCI || (len(n.UCI) == 5 && uci == n.UCI[:4]) {
 		switch s.Mode {
@@ -153,12 +155,12 @@ func (e *Engine) Move(ply int, uci string) (View, error) {
 	return e.persist(s)
 }
 
-// NextLine leaves the finished line and starts the next one (or ends the session).
-func (e *Engine) NextLine() (View, error) {
+// NextLine leaves the finished line and starts the next one (or ends the session). Stale requests are ignored.
+func (e *Engine) NextLine(seq int) (View, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s, err := e.load()
-	if err != nil || s == nil || (s.Mode != ModeLineEnd && s.Mode != ModeReview) {
+	if err != nil || s == nil || s.Seq != seq || (s.Mode != ModeLineEnd && s.Mode != ModeReview) {
 		return e.renderOr(s, err)
 	}
 	s.LinesDone++
@@ -198,6 +200,7 @@ func (e *Engine) load() (*Session, error) {
 }
 
 func (e *Engine) persist(s *Session) (View, error) {
+	s.Seq++
 	b, err := json.Marshal(s)
 	if err != nil {
 		return View{}, err
@@ -308,7 +311,7 @@ func (e *Engine) render(s *Session) (View, error) {
 		return View{Mode: ModeDone}, nil
 	}
 	if s.Mode == ModeDone {
-		return summary(s, View{Side: string(s.Side), Orientation: string(s.Side), Mode: ModeDone}), nil
+		return summary(s, View{Seq: s.Seq, Side: string(s.Side), Orientation: string(s.Side), Mode: ModeDone}), nil
 	}
 	r, line := e.line(s)
 	if line == nil || s.Ply > len(line.Nodes) {
@@ -325,6 +328,7 @@ func (e *Engine) render(s *Session) (View, error) {
 	}
 	nodes := line.Nodes
 	v := summary(s, View{
+		Seq:         s.Seq,
 		Side:        string(s.Side),
 		ChapterName: r.Chapters[line.Chapter].Name,
 		LineNo:      s.LinesDone + 1,

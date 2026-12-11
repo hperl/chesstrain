@@ -209,25 +209,25 @@ func (srv *server) trainPage(w http.ResponseWriter, r *http.Request) {
 	srv.page(w, "train", v)
 }
 
-// ply reads the ply a request was made for; the engine ignores requests for any other ply.
-func ply(w http.ResponseWriter, r *http.Request) (int, bool) {
-	n, err := strconv.Atoi(r.FormValue("ply"))
+// formInt reads a non-negative number from the request.
+func formInt(w http.ResponseWriter, r *http.Request, name string) (int, bool) {
+	n, err := strconv.Atoi(r.FormValue(name))
 	if err != nil || n < 0 {
-		http.Error(w, "Bad ply.", http.StatusBadRequest)
+		http.Error(w, "Bad "+name+".", http.StatusBadRequest)
 		return 0, false
 	}
 	return n, true
 }
 
 func (srv *server) advance(w http.ResponseWriter, r *http.Request) {
-	if p, ok := ply(w, r); ok {
-		v, err := srv.e.Advance(p)
+	if seq, ok := formInt(w, r, "seq"); ok {
+		v, err := srv.e.Advance(seq)
 		srv.fragment(w, v, err)
 	}
 }
 
 func (srv *server) move(w http.ResponseWriter, r *http.Request) {
-	p, ok := ply(w, r)
+	seq, ok := formInt(w, r, "seq")
 	if !ok {
 		return
 	}
@@ -236,17 +236,19 @@ func (srv *server) move(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Bad move.", http.StatusBadRequest)
 		return
 	}
-	v, err := srv.e.Move(p, uci)
+	v, err := srv.e.Move(seq, uci)
 	srv.fragment(w, v, err)
 }
 
 func (srv *server) next(w http.ResponseWriter, r *http.Request) {
-	v, err := srv.e.NextLine()
-	srv.fragment(w, v, err)
+	if seq, ok := formInt(w, r, "seq"); ok {
+		v, err := srv.e.NextLine(seq)
+		srv.fragment(w, v, err)
+	}
 }
 
 func (srv *server) review(w http.ResponseWriter, r *http.Request) {
-	if p, ok := ply(w, r); ok {
+	if p, ok := formInt(w, r, "ply"); ok {
 		v, err := srv.e.Review(p)
 		srv.fragment(w, v, err)
 	}
