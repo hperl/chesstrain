@@ -1,0 +1,9 @@
+[Event "Mini A"]
+[Result "*"]
+
+1. d4 { Own comment d4. [%cal Gc1f4] } 1... d5 { Opp comment d5. } 2. Bf4 $1 { Bishop out. [%csl Rf4][%cal Gb1c3,Re2e3] } 2... Nf6 ( 2... c5 { Opp comment c5. } 3. e3 { Solid. [%cal Gb1c3] } 3... Nc6 $14 ) 3. e3 { Pawn to e3. } 3... e6 4. Nf3 $16 *
+
+[Event "Mini B"]
+[Result "*"]
+
+1. d4 { Own comment d4 again. } 1... Nf6 2. Bf4 { Same bishop. [%cal Ge2e3] } 2... g6 { Transposes to the line above. } *
