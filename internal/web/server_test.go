@@ -1,0 +1,190 @@
+package web
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/http/cookiejar"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/open-spaced-repetition/go-fsrs/v4"
+
+	"github.com/hperl/chesstrain/internal/rep"
+	"github.com/hperl/chesstrain/internal/srs"
+	"github.com/hperl/chesstrain/internal/store"
+	"github.com/hperl/chesstrain/internal/train"
+)
+
+type env struct {
+	t   *testing.T
+	srv *httptest.Server
+	c   *http.Client
+	r   *rep.Repertoire
+	s   *store.Store
+	now time.Time
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	data, err := os.ReadFile("../rep/testdata/mini.pgn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := rep.Load("white", data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	v := &env{t: t, r: r, s: s, now: time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)}
+	e := &train.Engine{Reps: map[rep.Side]*rep.Repertoire{"white": r}, Store: s, Now: func() time.Time { return v.now }}
+	v.srv = httptest.NewServer(New(e, s))
+	t.Cleanup(v.srv.Close)
+	jar, _ := cookiejar.New(nil)
+	v.c = &http.Client{Jar: jar}
+	return v
+}
+
+func (v *env) do(method, path string, form url.Values) (int, string) {
+	v.t.Helper()
+	req, err := http.NewRequestWithContext(v.t.Context(), method, v.srv.URL+path, strings.NewReader(form.Encode()))
+	if err != nil {
+		v.t.Fatal(err)
+	}
+	if form != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	res, err := v.c.Do(req)
+	if err != nil {
+		v.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(b)
+}
+
+func attr(t *testing.T, html, name string) string {
+	t.Helper()
+	m := regexp.MustCompile(`id="train"[^>]*\s` + name + `="([^"]*)"`).FindStringSubmatch(html)
+	if m == nil {
+		t.Fatalf("no %s on #train in:\n%s", name, html)
+	}
+	return m[1]
+}
+
+func TestHealthz(t *testing.T) {
+	v := newEnv(t)
+	if code, body := v.do("GET", "/healthz", nil); code != 200 || body != "chesstrain" {
+		t.Fatalf("healthz: %d %q", code, body)
+	}
+}
+
+func TestHomeShowsCounts(t *testing.T) {
+	v := newEnv(t)
+	code, body := v.do("GET", "/", nil)
+	if code != 200 {
+		t.Fatalf("home: %d", code)
+	}
+	for _, want := range []string{"Mini A", "Mini B", `data-due="0"`, `data-new="6"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("home lacks %q", want)
+		}
+	}
+	if n := strings.Count(body, "<progress"); n != 2 {
+		t.Errorf("%d progress bars, want 2", n)
+	}
+}
+
+func TestStartAndMove(t *testing.T) {
+	v := newEnv(t)
+	if code, _ := v.do("POST", "/train/white", url.Values{}); code != 200 {
+		t.Fatalf("start: %d", code)
+	}
+	_, page := v.do("GET", "/train", nil)
+	if attr(t, page, "data-mode") != "learn" || attr(t, page, "data-ply") != "0" {
+		t.Fatalf("start page:\n%s", page)
+	}
+	_, frag := v.do("POST", "/train/move", url.Values{"ply": {"0"}, "uci": {"d2d4"}})
+	if attr(t, frag, "data-mode") != "auto" || !strings.Contains(frag, `hx-post="/train/advance"`) ||
+		!strings.Contains(frag, "load delay:500ms") || strings.Contains(frag, "<html") {
+		t.Fatalf("after move:\n%s", frag)
+	}
+	_, frag = v.do("POST", "/train/advance", url.Values{"ply": {"1"}})
+	if attr(t, frag, "data-ply") != "2" || attr(t, frag, "data-mode") != "learn" {
+		t.Fatalf("after advance:\n%s", frag)
+	}
+}
+
+func TestDrillFragmentHasNoComments(t *testing.T) {
+	v := newEnv(t)
+	for k := range v.r.CardLines {
+		c := srs.Card{Due: v.now.Add(-time.Hour), Stability: 5, Difficulty: 5, ScheduledDays: 5, Reps: 3,
+			State: fsrs.Review, LastReview: v.now.Add(-120 * time.Hour)}
+		if err := v.s.SaveReview(k, c, fsrs.ReviewLog{Rating: fsrs.Good, Review: c.LastReview}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v.do("POST", "/train/white", url.Values{})
+	_, page := v.do("GET", "/train", nil)
+	if attr(t, page, "data-mode") != "drill" || attr(t, page, "data-shapes") != "[]" {
+		t.Fatalf("drill page:\n%s", page)
+	}
+	for _, c := range []string{"Own comment", "Bishop out", "Opp comment", "Solid", "Pawn to e3", "Transposes"} {
+		if strings.Contains(page, c) {
+			t.Errorf("drill page shows %q", c)
+		}
+	}
+}
+
+func TestReloadKeepsPosition(t *testing.T) {
+	v := newEnv(t)
+	v.do("POST", "/train/white", url.Values{})
+	v.do("POST", "/train/move", url.Values{"ply": {"0"}, "uci": {"d2d4"}})
+	_, a := v.do("GET", "/train", nil)
+	_, b := v.do("GET", "/train", nil)
+	if attr(t, a, "data-fen") != attr(t, b, "data-fen") || attr(t, a, "data-ply") != "1" || attr(t, b, "data-ply") != "1" {
+		t.Fatalf("reload moved:\n%s\n%s", a, b)
+	}
+}
+
+func TestStaticEmbedded(t *testing.T) {
+	v := newEnv(t)
+	for _, p := range []string{"/static/vendor/htmx.min.js", "/static/vendor/chessground.min.js", "/static/app.js", "/static/app.css"} {
+		if code, _ := v.do("GET", p, nil); code != 200 {
+			t.Errorf("%s: %d", p, code)
+		}
+	}
+}
+
+func TestBadInput(t *testing.T) {
+	v := newEnv(t)
+	for _, tc := range []struct {
+		method, path string
+		form         url.Values
+		want         int
+	}{
+		{"POST", "/train/green", url.Values{}, 400},
+		{"POST", "/train/white", url.Values{"chapter": {"9"}}, 400},
+		{"POST", "/train/move", url.Values{"ply": {"x"}, "uci": {"d2d4"}}, 400},
+		{"POST", "/settings", url.Values{"new_per_day": {"0"}}, 400},
+	} {
+		if code, _ := v.do(tc.method, tc.path, tc.form); code != tc.want {
+			t.Errorf("%s %s %v: %d, want %d", tc.method, tc.path, tc.form, code, tc.want)
+		}
+	}
+	if code, _ := v.do("POST", "/settings", url.Values{"new_per_day": {"20"}}); code != 200 {
+		t.Errorf("settings: %d", code)
+	}
+	if n, _ := v.s.NewPerDay(); n != 20 {
+		t.Errorf("new per day = %d, want 20", n)
+	}
+}

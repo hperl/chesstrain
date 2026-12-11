@@ -1,0 +1,33 @@
+{{define "content"}}
+<section class="legend">
+  <h2>Arrows and highlights</h2>
+  <ul class="brushes">
+    <li><span class="swatch green"></span> Green: setup, the moves that build the plan</li>
+    <li><span class="swatch red"></span> Red: attack, targets and threats</li>
+    <li><span class="swatch yellow"></span> Yellow: the opponent's idea</li>
+    <li><span class="swatch blue"></span> Blue: plan switch</li>
+    <li><span class="swatch paleblue"></span> Pale blue: the move to play (learning, or after a wrong move)</li>
+  </ul>
+  <h2>Symbols</h2>
+  <dl class="symbols">
+    <dt>!</dt><dd>Good move</dd>
+    <dt>□</dt><dd>Only move</dd>
+    <dt>→</dt><dd>Attack</dd>
+    <dt>↑</dt><dd>Initiative</dd>
+    <dt>↑↑</dt><dd>Development lead</dd>
+    <dt>⇆</dt><dd>Counterplay</dd>
+    <dt>∆</dt><dd>With the idea</dd>
+    <dt>=∞</dt><dd>Compensation</dd>
+  </dl>
+  <h2>Evaluation at the end of a line</h2>
+  <dl class="symbols">
+    <dt>=</dt><dd>Equal</dd>
+    <dt>⩲ / ⩱</dt><dd>White / Black slightly better</dd>
+    <dt>± / ∓</dt><dd>White / Black better</dd>
+    <dt>+− / −+</dt><dd>White / Black winning</dd>
+  </dl>
+  <h2>When annotations show</h2>
+  <p>Comments, arrows and highlights appear while learning a new move, after a wrong move, at the end of a line and
+  in Review line. They never appear while drilling.</p>
+</section>
+{{end}}

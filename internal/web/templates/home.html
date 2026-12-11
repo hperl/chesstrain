@@ -1,0 +1,25 @@
+{{define "content"}}
+{{if .Resume}}<p class="resume"><a class="button primary" href="/train">Continue training</a></p>{{end}}
+{{range .Sides}}{{$side := .Side}}
+<section class="side">
+  <h2>{{title .Side}}</h2>
+  <p class="counts"><span data-due="{{.Due}}"><b>{{.Due}}</b> due</span> · <span data-new="{{.NewToday}}"><b>{{.NewToday}}</b> new today</span></p>
+  <form method="post" action="/train/{{.Side}}"><button class="primary">Train {{.Side}}</button></form>
+  <ul class="chapters">
+  {{range .Chapters}}
+    <li><form method="post" action="/train/{{$side}}">
+      <button name="chapter" value="{{.Index}}" class="chapter">
+        <span class="name">{{.Name}}</span>
+        <progress value="{{.Learned}}" max="{{.Total}}"></progress>
+        <small>{{.Learned}}/{{.Total}}</small>
+      </button>
+    </form></li>
+  {{end}}
+  </ul>
+</section>
+{{end}}
+<form method="post" action="/settings" class="settings">
+  <label>New positions per day <input type="number" name="new_per_day" min="1" max="100" value="{{.NewPerDay}}"></label>
+  <button>Save</button>
+</form>
+{{end}}

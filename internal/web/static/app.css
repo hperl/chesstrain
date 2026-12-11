@@ -1,0 +1,102 @@
+:root {
+  --bg: #1f2328;
+  --panel: #2a2f36;
+  --text: #e6e6e6;
+  --muted: #9aa3ad;
+  --accent: #6fa8dc;
+  --good: #7cb87c;
+  --bad: #e07a6f;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.45;
+}
+
+a { color: var(--accent); }
+
+.top {
+  display: flex;
+  gap: 1rem;
+  align-items: baseline;
+  padding: 0.6rem 1rem;
+}
+
+.top .brand { font-weight: 700; color: var(--text); text-decoration: none; margin-right: auto; }
+
+main { padding: 0 1rem 2rem; max-width: 1200px; margin: 0 auto; }
+
+button, .button {
+  font: inherit;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid #444c56;
+  border-radius: 6px;
+  padding: 0.5rem 0.9rem;
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-block;
+}
+
+button:disabled { opacity: 0.4; cursor: default; }
+
+.primary { background: #2f5d8a; border-color: #3d73a8; }
+
+/* Home */
+.side { margin-bottom: 2rem; }
+.side h2 { margin-bottom: 0.2rem; }
+.counts { color: var(--muted); margin-top: 0; }
+.counts b { color: var(--text); }
+.chapters { list-style: none; padding: 0; margin: 1rem 0 0; display: grid; gap: 0.4rem; }
+.chapter {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr 6rem 3.5rem;
+  gap: 0.6rem;
+  align-items: center;
+  text-align: left;
+}
+.chapter .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chapter small { color: var(--muted); text-align: right; }
+progress { width: 100%; accent-color: var(--good); }
+.settings { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; color: var(--muted); }
+.settings input { width: 4.5rem; font: inherit; padding: 0.3rem; }
+
+/* Trainer: board full width on the phone, panel below; side by side on wide screens. */
+.trainer { display: grid; gap: 1rem; }
+.board-wrap { width: 100%; aspect-ratio: 1 / 1; }
+#board { width: 100%; height: 100%; }
+
+@media (min-width: 900px) {
+  .trainer { grid-template-columns: min(70vh, 640px) 1fr; align-items: start; }
+}
+
+.panel { background: var(--panel); border-radius: 8px; padding: 0.8rem 1rem; min-height: 6rem; }
+.panel p { margin: 0.4rem 0; }
+.where { color: var(--muted); font-size: 0.9rem; }
+.status { font-weight: 600; }
+.message { color: var(--bad); font-weight: 600; }
+.glyphs { font-size: 1.6rem; }
+.glyphs .symbol { color: var(--good); }
+.comment { white-space: pre-wrap; }
+.note { color: var(--muted); font-style: italic; }
+.buttons { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.8rem; }
+
+/* Legend */
+.legend ul { list-style: none; padding: 0; }
+.legend li { margin: 0.3rem 0; }
+.swatch { display: inline-block; width: 2.2rem; height: 0.5rem; border-radius: 3px; vertical-align: middle; margin-right: 0.4rem; }
+.swatch.green { background: #15781b; }
+.swatch.red { background: #882020; }
+.swatch.yellow { background: #e68f00; }
+.swatch.blue { background: #003088; }
+.swatch.paleblue { background: #00309966; }
+.symbols { display: grid; grid-template-columns: 4rem 1fr; gap: 0.2rem 0.8rem; }
+.symbols dt { font-weight: 700; text-align: center; }
+.symbols dd { margin: 0; }
