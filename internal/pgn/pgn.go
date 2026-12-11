@@ -137,7 +137,7 @@ func finish(ns []*Node) {
 	for _, n := range ns {
 		raw := strings.Join(n.raw, " ")
 		for _, m := range shapeRe.FindAllStringSubmatch(raw, -1) {
-			for _, item := range strings.Split(m[2], ",") {
+			for item := range strings.SplitSeq(m[2], ",") {
 				if item = strings.TrimSpace(item); item == "" {
 					continue
 				}
@@ -157,31 +157,30 @@ func finish(ns []*Node) {
 func tokenize(s string) ([]token, error) {
 	var out []token
 	for i := 0; i < len(s); {
-		c := s[i]
-		switch {
-		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+		switch c := s[i]; c {
+		case ' ', '\t', '\n', '\r':
 			i++
-		case c == '{':
+		case '{':
 			end := strings.IndexByte(s[i+1:], '}')
 			if end < 0 {
 				return nil, errors.New("unterminated comment")
 			}
 			out = append(out, token{kind: tComment, text: s[i+1 : i+1+end]})
 			i += end + 2
-		case c == '(':
+		case '(':
 			out = append(out, token{kind: tOpen})
 			i++
-		case c == ')':
+		case ')':
 			out = append(out, token{kind: tClose})
 			i++
-		case c == '[':
+		case '[':
 			tok, n, err := tagPair(s[i:])
 			if err != nil {
 				return nil, err
 			}
 			out = append(out, tok)
 			i += n
-		case c == '$':
+		case '$':
 			j := i + 1
 			for j < len(s) && s[j] >= '0' && s[j] <= '9' {
 				j++
