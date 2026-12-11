@@ -1,5 +1,9 @@
-// Package fixture loads the python-chess parity fixtures written by tools/pgn_fixture.py (make fixture).
+// Package fixture loads the python-chess parity fixtures written by tools/pgn_fixture.py. Regenerate them after
+// changing a repertoire with `go generate ./...` (needs uv).
 package fixture
+
+//go:generate uv run -q --with chess python ../../tools/pgn_fixture.py white ../../repertoire/white.pgn testdata/white.json
+//go:generate uv run -q --with chess python ../../tools/pgn_fixture.py black ../../repertoire/black.pgn testdata/black.json
 
 import (
 	"encoding/json"

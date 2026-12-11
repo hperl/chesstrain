@@ -1,6 +1,8 @@
 """Write the parity fixture for the Go PGN reader and repertoire model.
 
-usage: pgn_fixture.py white|black in.pgn > out.json
+usage: pgn_fixture.py white|black in.pgn out.json
+
+Run through `go generate ./...` (see internal/fixture/fixture.go).
 
 python-chess is the reference: every node is listed in depth-first preorder (main line first) with its SAN path,
 UCI, position keys, NAGs, comment text (arrow/highlight tags removed, whitespace collapsed), arrows and circles.
@@ -21,7 +23,7 @@ def key(board):
 
 
 def main():
-    side, src = sys.argv[1:3]
+    side, src, dst = sys.argv[1:4]
     own = chess.WHITE if side == "white" else chess.BLACK
     chapters, total, lines, cards = [], 0, 0, set()
     with open(src, encoding="utf-8") as f:
@@ -58,9 +60,10 @@ def main():
 
             walk(game, "")
             chapters.append({"name": game.headers["Event"], "nodes": nodes})
-    json.dump({"chapters": chapters, "nodes": total, "lines": lines, "cards": len(cards)},
-              sys.stdout, ensure_ascii=False, indent=None)
-    sys.stdout.write("\n")
+    with open(dst, "w", encoding="utf-8") as out:
+        json.dump({"chapters": chapters, "nodes": total, "lines": lines, "cards": len(cards)},
+                  out, ensure_ascii=False, indent=None)
+        out.write("\n")
 
 
 if __name__ == "__main__":
