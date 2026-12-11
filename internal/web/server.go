@@ -100,7 +100,8 @@ func New(e *train.Engine, s *store.Store) http.Handler {
 	mux.HandleFunc("GET /legend", func(w http.ResponseWriter, r *http.Request) { srv.page(w, "legend", nil) })
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(Health)) })
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
-	return mux
+	// Other web pages open in the same browser must not be able to post moves or settings.
+	return http.NewCrossOriginProtection().Handler(mux)
 }
 
 func (srv *server) page(w http.ResponseWriter, name string, data any) {

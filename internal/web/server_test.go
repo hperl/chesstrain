@@ -189,3 +189,41 @@ func TestBadInput(t *testing.T) {
 		t.Errorf("new per day = %d, want 20", n)
 	}
 }
+
+func TestCrossSiteRequestsRejected(t *testing.T) {
+	v := newEnv(t)
+	_, page := v.do("POST", "/train/white", url.Values{})
+	for _, h := range []map[string]string{
+		{"Sec-Fetch-Site": "cross-site"},
+		{"Origin": "https://evil.example"},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), "POST", v.srv.URL+"/train/move",
+			strings.NewReader(url.Values{"seq": {attr(t, page, "data-seq")}, "uci": {"d2d4"}}.Encode()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		for k, val := range h {
+			req.Header.Set(k, val)
+		}
+		res, err := v.c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusForbidden {
+			t.Errorf("%v: status %d, want 403", h, res.StatusCode)
+		}
+	}
+	req, _ := http.NewRequestWithContext(t.Context(), "POST", v.srv.URL+"/train/next", strings.NewReader("seq=0"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	res, err := v.c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Errorf("same-origin request: %d, want 200", res.StatusCode)
+	}
+}
