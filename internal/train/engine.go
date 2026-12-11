@@ -1,0 +1,398 @@
+// Package train runs a training session: which line comes next, what the board waits for at each move, how answers
+// are graded, and which annotations may be shown.
+package train
+
+import (
+	"encoding/json"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/open-spaced-repetition/go-fsrs/v4"
+
+	"github.com/hperl/chesstrain/internal/rep"
+	"github.com/hperl/chesstrain/internal/srs"
+)
+
+// CardStore is the part of the store the engine needs.
+type CardStore interface {
+	Cards(rep.Side) (map[rep.CardKey]srs.Card, error)
+	SaveReview(rep.CardKey, srs.Card, fsrs.ReviewLog, bool) error
+	IntroducedToday(rep.Side, time.Time) (int, error)
+	NewPerDay() (int, error)
+	SaveSession([]byte) error
+	LoadSession() ([]byte, error)
+	ClearSession() error
+}
+
+// Session is the persisted state of the training in progress. It is saved after every change, so a reload or a
+// second device continues where the last one stopped.
+type Session struct {
+	Side      rep.Side
+	Chapter   int // -1 = the whole side
+	LineID    string
+	Ply       int // moves already on the board
+	Mode      Mode
+	ReviewPly int
+	LinesDone int
+	Flash     string // symbol of the move just drilled, shown once
+	Message   string
+
+	Reviewed, Correct, Learned int
+}
+
+// WrongMove is the message shown after a move that isn't in the repertoire.
+const WrongMove = "Not your repertoire move."
+
+// Engine is the trainer. Its methods are safe for concurrent use; they run one at a time.
+type Engine struct {
+	Reps  map[rep.Side]*rep.Repertoire
+	Store CardStore
+	Now   func() time.Time
+
+	mu sync.Mutex
+}
+
+// Start begins a new session for side, for one chapter or the whole side (chapter -1).
+func (e *Engine) Start(side rep.Side, chapter int) (View, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	r := e.Reps[side]
+	if r == nil {
+		return View{}, fmt.Errorf("unknown side %q", side)
+	}
+	if chapter < -1 || chapter >= len(r.Chapters) {
+		return View{}, fmt.Errorf("unknown chapter %d", chapter)
+	}
+	s := &Session{Side: side, Chapter: chapter}
+	if err := e.nextLine(s); err != nil {
+		return View{}, err
+	}
+	return e.persist(s)
+}
+
+// Current returns the saved session's view, or a done view if there is none.
+func (e *Engine) Current() (View, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s, err := e.load()
+	if err != nil {
+		return View{}, err
+	}
+	return e.render(s)
+}
+
+// Advance plays the automatic move at ply. A request for any other ply, or when no automatic move is pending, is
+// stale (a double tap, a second device) and returns the current view unchanged.
+func (e *Engine) Advance(ply int) (View, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s, err := e.load()
+	if err != nil || s == nil || s.Mode != ModeAuto || s.Ply != ply {
+		return e.renderOr(s, err)
+	}
+	_, line := e.line(s)
+	if line == nil {
+		return e.render(s)
+	}
+	s.Ply++
+	s.Flash, s.Message = "", ""
+	if s.Mode, err = e.modeAt(s.Side, line, s.Ply); err != nil {
+		return View{}, err
+	}
+	return e.persist(s)
+}
+
+// Move answers the question at ply with a UCI move. Stale requests return the current view unchanged.
+func (e *Engine) Move(ply int, uci string) (View, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s, err := e.load()
+	if err != nil || s == nil || s.Ply != ply || (s.Mode != ModeLearn && s.Mode != ModeDrill && s.Mode != ModeWrong) {
+		return e.renderOr(s, err)
+	}
+	_, line := e.line(s)
+	if line == nil || ply >= len(line.Nodes) {
+		return e.render(s)
+	}
+	n := line.Nodes[ply]
+	k := n.Card(s.Side)
+	if uci == n.UCI || (len(n.UCI) == 5 && uci == n.UCI[:4]) {
+		switch s.Mode {
+		case ModeLearn:
+			err = e.grade(k, true, true)
+			s.Learned++
+		case ModeDrill:
+			err = e.grade(k, true, false)
+			s.Reviewed++
+			s.Correct++
+			s.Flash = symbol(n)
+		}
+		if err != nil {
+			return View{}, err
+		}
+		s.Ply++
+		s.Message = ""
+		if s.Mode, err = e.modeAt(s.Side, line, s.Ply); err != nil {
+			return View{}, err
+		}
+		return e.persist(s)
+	}
+	switch s.Mode {
+	case ModeLearn:
+		err = e.grade(k, false, true)
+		s.Learned++
+	case ModeDrill:
+		err = e.grade(k, false, false)
+		s.Reviewed++
+	}
+	if err != nil {
+		return View{}, err
+	}
+	s.Mode, s.Message = ModeWrong, WrongMove
+	return e.persist(s)
+}
+
+// NextLine leaves the finished line and starts the next one (or ends the session).
+func (e *Engine) NextLine() (View, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s, err := e.load()
+	if err != nil || s == nil || (s.Mode != ModeLineEnd && s.Mode != ModeReview) {
+		return e.renderOr(s, err)
+	}
+	s.LinesDone++
+	if err := e.nextLine(s); err != nil {
+		return View{}, err
+	}
+	return e.persist(s)
+}
+
+// Review shows the finished line at ply (clamped to 0..length) with all annotations.
+func (e *Engine) Review(ply int) (View, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s, err := e.load()
+	if err != nil || s == nil || (s.Mode != ModeLineEnd && s.Mode != ModeReview) {
+		return e.renderOr(s, err)
+	}
+	_, line := e.line(s)
+	if line == nil {
+		return e.render(s)
+	}
+	s.Mode, s.ReviewPly = ModeReview, max(0, min(ply, len(line.Nodes)))
+	return e.persist(s)
+}
+
+func (e *Engine) load() (*Session, error) {
+	b, err := e.Store.LoadSession()
+	if err != nil || b == nil {
+		return nil, err
+	}
+	var s Session
+	if err := json.Unmarshal(b, &s); err != nil {
+		// An unreadable session (e.g. from an older version) is dropped, not fatal.
+		return nil, e.Store.ClearSession()
+	}
+	return &s, nil
+}
+
+func (e *Engine) persist(s *Session) (View, error) {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return View{}, err
+	}
+	if err := e.Store.SaveSession(b); err != nil {
+		return View{}, err
+	}
+	return e.render(s)
+}
+
+// line finds the session's line. It is nil when the repertoire changed and the line no longer exists.
+func (e *Engine) line(s *Session) (*rep.Repertoire, *rep.Line) {
+	r := e.Reps[s.Side]
+	if r == nil {
+		return nil, nil
+	}
+	for i := range r.Lines {
+		if r.Lines[i].ID == s.LineID {
+			return r, &r.Lines[i]
+		}
+	}
+	return r, nil
+}
+
+func (e *Engine) newLeft(side rep.Side, now time.Time) (int, error) {
+	introduced, err := e.Store.IntroducedToday(side, now)
+	if err != nil {
+		return 0, err
+	}
+	perDay, err := e.Store.NewPerDay()
+	if err != nil {
+		return 0, err
+	}
+	return perDay - introduced, nil
+}
+
+// nextLine moves s to the next line in the queue, or to done.
+func (e *Engine) nextLine(s *Session) error {
+	r := e.Reps[s.Side]
+	now := e.Now()
+	cards, err := e.Store.Cards(s.Side)
+	if err != nil {
+		return err
+	}
+	newLeft, err := e.newLeft(s.Side, now)
+	if err != nil {
+		return err
+	}
+	s.Ply, s.ReviewPly, s.Flash, s.Message = 0, 0, "", ""
+	i := pick(r, s.Chapter, cards, newLeft, now)
+	if i < 0 {
+		s.LineID, s.Mode = "", ModeDone
+		return nil
+	}
+	s.LineID = r.Lines[i].ID
+	s.Mode, err = e.modeAt(s.Side, &r.Lines[i], 0)
+	return err
+}
+
+// modeAt decides what the board waits for with ply moves played.
+func (e *Engine) modeAt(side rep.Side, l *rep.Line, ply int) (Mode, error) {
+	if ply >= len(l.Nodes) {
+		return ModeLineEnd, nil
+	}
+	n := l.Nodes[ply]
+	if !n.Own {
+		return ModeAuto, nil
+	}
+	cards, err := e.Store.Cards(side)
+	if err != nil {
+		return "", err
+	}
+	c, ok := cards[n.Card(side)]
+	switch {
+	case !ok:
+		return ModeLearn, nil
+	case srs.IsDue(c, e.Now()):
+		return ModeDrill, nil
+	default:
+		return ModeAuto, nil
+	}
+}
+
+func (e *Engine) grade(k rep.CardKey, correct, introduced bool) error {
+	now := e.Now()
+	cards, err := e.Store.Cards(k.Side)
+	if err != nil {
+		return err
+	}
+	c, ok := cards[k]
+	if !ok {
+		c = srs.NewCard(now)
+	}
+	c, log := srs.Grade(c, correct, now)
+	return e.Store.SaveReview(k, c, log, introduced)
+}
+
+func (e *Engine) renderOr(s *Session, err error) (View, error) {
+	if err != nil {
+		return View{}, err
+	}
+	return e.render(s)
+}
+
+func summary(s *Session, v View) View {
+	v.Reviewed, v.Correct, v.Learned = s.Reviewed, s.Correct, s.Learned
+	return v
+}
+
+// render builds the view for s. Annotations are added only where AnnotationsVisible allows them.
+func (e *Engine) render(s *Session) (View, error) {
+	if s == nil {
+		return View{Mode: ModeDone}, nil
+	}
+	if s.Mode == ModeDone {
+		return summary(s, View{Side: string(s.Side), Orientation: string(s.Side), Mode: ModeDone}), nil
+	}
+	r, line := e.line(s)
+	if line == nil || s.Ply > len(line.Nodes) {
+		return View{Mode: ModeDone}, e.Store.ClearSession()
+	}
+	now := e.Now()
+	cards, err := e.Store.Cards(s.Side)
+	if err != nil {
+		return View{}, err
+	}
+	newLeft, err := e.newLeft(s.Side, now)
+	if err != nil {
+		return View{}, err
+	}
+	nodes := line.Nodes
+	v := summary(s, View{
+		Side:        string(s.Side),
+		ChapterName: r.Chapters[line.Chapter].Name,
+		LineNo:      s.LinesDone + 1,
+		Orientation: string(s.Side),
+		Ply:         s.Ply,
+		Mode:        s.Mode,
+		Message:     s.Message,
+	})
+	v.LineCount = v.LineNo + linesLeft(r, s.Chapter, s.LineID, cards, newLeft, now)
+	at := func(ply int) {
+		v.FEN, v.LastMove = rep.StartFEN(), nil
+		if ply > 0 {
+			v.FEN, v.LastMove = nodes[ply-1].FEN, squares(nodes[ply-1].UCI)
+		}
+	}
+	at(s.Ply)
+
+	switch s.Mode {
+	case ModeLearn, ModeWrong:
+		n := nodes[s.Ply]
+		v.Dests = rep.LegalDests(v.FEN)
+		hint := squares(n.UCI)
+		v.Shapes = withShapes([]rep.Shape{{Brush: "paleBlue", Orig: hint[0], Dest: hint[1]}}, n.Shapes)
+		if s.Ply > 0 && !nodes[s.Ply-1].Own {
+			v.Comments = appendComment(v.Comments, nodes[s.Ply-1].Comment)
+		}
+		v.Comments = appendComment(v.Comments, n.Comment)
+		v.Symbol = symbol(n)
+	case ModeDrill:
+		v.Dests = rep.LegalDests(v.FEN)
+	case ModeAuto:
+		v.AutoAdvance = true
+		v.Symbol = s.Flash
+	case ModeLineEnd:
+		leaf := nodes[len(nodes)-1]
+		for i := len(nodes) - 1; i >= 0; i-- {
+			if nodes[i].Own {
+				v.Shapes = withShapes(nil, nodes[i].Shapes)
+				break
+			}
+		}
+		v.Comments, v.Note = leafText(leaf)
+		v.Symbol, v.Eval = symbol(leaf), eval(leaf)
+	case ModeReview:
+		v.ReviewPly, v.ReviewMax = s.ReviewPly, len(nodes)
+		at(s.ReviewPly)
+		if s.ReviewPly > 0 {
+			n := nodes[s.ReviewPly-1]
+			v.Shapes = withShapes(nil, n.Shapes)
+			if s.ReviewPly == len(nodes) {
+				v.Comments, v.Note = leafText(n)
+			} else {
+				v.Comments = appendComment(nil, n.Comment)
+			}
+			v.Symbol, v.Eval = symbol(n), eval(n)
+		}
+	}
+	return v, nil
+}
+
+func leafText(leaf *rep.Node) ([]string, string) {
+	if isNote(leaf.Comment) {
+		return nil, leaf.Comment
+	}
+	return appendComment(nil, leaf.Comment), ""
+}

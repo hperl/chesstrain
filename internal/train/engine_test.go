@@ -1,0 +1,421 @@
+package train
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/open-spaced-repetition/go-fsrs/v4"
+
+	"github.com/hperl/chesstrain/internal/rep"
+	"github.com/hperl/chesstrain/internal/srs"
+	"github.com/hperl/chesstrain/internal/store"
+)
+
+// mini.pgn (White): line 0 = d4 d5 Bf4 Nf6 e3 e6 Nf3 $16, line 1 = d4 d5 Bf4 c5 e3 Nc6 $14 (both "Mini A"),
+// line 2 = d4 Nf6 Bf4 g6 ("Mini B").
+
+type fixture struct {
+	t   *testing.T
+	e   *Engine
+	r   *rep.Repertoire
+	s   *store.Store
+	now time.Time
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	data, err := os.ReadFile("../rep/testdata/mini.pgn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := rep.Load("white", data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	f := &fixture{t: t, r: r, s: s, now: time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)}
+	f.e = &Engine{Reps: map[rep.Side]*rep.Repertoire{"white": r}, Store: s, Now: func() time.Time { return f.now }}
+	return f
+}
+
+func (f *fixture) card(line, ply int) rep.CardKey { return f.r.Lines[line].Nodes[ply].Card("white") }
+
+// known stores the card as learned, due at f.now+dueIn.
+func (f *fixture) known(t *testing.T, k rep.CardKey, dueIn time.Duration) {
+	t.Helper()
+	c := srs.Card{Due: f.now.Add(dueIn), Stability: 5, Difficulty: 5, ScheduledDays: 5, Reps: 3,
+		State: fsrs.Review, LastReview: f.now.Add(-5 * 24 * time.Hour)}
+	if err := f.s.SaveReview(k, c, fsrs.ReviewLog{Rating: fsrs.Good, Review: f.now.Add(-5 * 24 * time.Hour)}, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *fixture) allKnown(t *testing.T, dueIn time.Duration, except ...rep.CardKey) {
+	t.Helper()
+	for k := range f.r.CardLines {
+		if !slices.Contains(except, k) {
+			f.known(t, k, dueIn)
+		}
+	}
+}
+
+func (f *fixture) stored(t *testing.T, k rep.CardKey) (srs.Card, bool) {
+	t.Helper()
+	cards, err := f.s.Cards("white")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, ok := cards[k]
+	return c, ok
+}
+
+// expected returns the move the current line wants at the current ply.
+func (f *fixture) expected(t *testing.T) string {
+	t.Helper()
+	s, err := f.e.load()
+	if err != nil || s == nil {
+		t.Fatalf("no session: %v", err)
+	}
+	_, line := f.e.line(s)
+	return line.Nodes[s.Ply].UCI
+}
+
+func (f *fixture) must(v View, err error) View {
+	f.t.Helper()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return v
+}
+
+// play answers every question correctly until the line ends, calling check on each view.
+func (f *fixture) play(t *testing.T, v View, check func(View)) View {
+	t.Helper()
+	for range 100 {
+		if check != nil {
+			check(v)
+		}
+		switch v.Mode {
+		case ModeLearn, ModeDrill, ModeWrong:
+			v = f.must(f.e.Move(v.Ply, f.expected(t)))
+		case ModeAuto:
+			v = f.must(f.e.Advance(v.Ply))
+		default:
+			return v
+		}
+	}
+	t.Fatal("line did not end")
+	return v
+}
+
+func hasShape(v View, s rep.Shape) bool { return slices.Contains(v.Shapes, s) }
+
+func TestAnnotationRule(t *testing.T) {
+	for _, m := range []Mode{ModeAuto, ModeLearn, ModeDrill, ModeWrong, ModeLineEnd, ModeDone, ModeReview} {
+		want := m == ModeLearn || m == ModeWrong || m == ModeLineEnd || m == ModeReview
+		if AnnotationsVisible(m) != want {
+			t.Errorf("AnnotationsVisible(%s) = %v, want %v", m, !want, want)
+		}
+	}
+}
+
+func TestDrillHidesEverything(t *testing.T) {
+	f := newFixture(t)
+	f.allKnown(t, -time.Hour)
+	v := f.must(f.e.Start("white", -1))
+	drills, symbol := 0, false
+	end := f.play(t, v, func(v View) {
+		switch v.Mode {
+		case ModeDrill, ModeAuto:
+			if v.Mode == ModeDrill {
+				drills++
+			}
+			if len(v.Comments) > 0 || len(v.Shapes) > 0 {
+				t.Errorf("%s view at ply %d shows annotations: %v %v", v.Mode, v.Ply, v.Comments, v.Shapes)
+			}
+			if v.Symbol == "!" {
+				symbol = true
+			}
+		}
+	})
+	if end.Mode != ModeLineEnd || drills != 4 || !symbol {
+		t.Fatalf("end mode %s, %d drills, saw ! = %v; want lineend, 4, true", end.Mode, drills, symbol)
+	}
+}
+
+func TestLearnShowsHintAndAnnotations(t *testing.T) {
+	f := newFixture(t)
+	v := f.must(f.e.Start("white", -1))
+	if v.Mode != ModeLearn || !hasShape(v, rep.Shape{Brush: "paleBlue", Orig: "d2", Dest: "d4"}) ||
+		!hasShape(v, rep.Shape{Brush: "green", Orig: "c1", Dest: "f4"}) || !slices.Contains(v.Comments, "Own comment d4.") {
+		t.Fatalf("first learn view: %+v", v)
+	}
+	if len(v.Dests["d2"]) == 0 {
+		t.Fatalf("learn view has no legal moves: %v", v.Dests)
+	}
+	v = f.must(f.e.Move(0, "d2d4"))
+	v = f.must(f.e.Advance(v.Ply)) // 1...d5
+	if v.Mode != ModeLearn || v.Ply != 2 {
+		t.Fatalf("at Bf4: mode %s ply %d", v.Mode, v.Ply)
+	}
+	for _, s := range []rep.Shape{{Brush: "paleBlue", Orig: "c1", Dest: "f4"}, {Brush: "red", Orig: "f4"},
+		{Brush: "green", Orig: "b1", Dest: "c3"}, {Brush: "red", Orig: "e2", Dest: "e3"}} {
+		if !hasShape(v, s) {
+			t.Errorf("missing shape %+v in %+v", s, v.Shapes)
+		}
+	}
+	if !slices.Equal(v.Comments, []string{"Opp comment d5.", "Bishop out."}) || v.Symbol != "!" {
+		t.Fatalf("comments %q symbol %q", v.Comments, v.Symbol)
+	}
+}
+
+func TestWrongMoveOneGuess(t *testing.T) {
+	f := newFixture(t)
+	f.allKnown(t, -time.Hour)
+	k := f.card(0, 0)
+	v := f.must(f.e.Start("white", -1))
+	if v.Mode != ModeDrill {
+		t.Fatalf("start mode %s", v.Mode)
+	}
+	v = f.must(f.e.Move(0, "e2e4"))
+	if v.Mode != ModeWrong || v.Message == "" || v.Ply != 0 ||
+		!hasShape(v, rep.Shape{Brush: "paleBlue", Orig: "d2", Dest: "d4"}) ||
+		!hasShape(v, rep.Shape{Brush: "green", Orig: "c1", Dest: "f4"}) || !slices.Contains(v.Comments, "Own comment d4.") {
+		t.Fatalf("wrong view: %+v", v)
+	}
+	c1, _ := f.stored(t, k)
+	if c1.State != fsrs.Relearning || c1.Lapses != 1 {
+		t.Fatalf("after wrong: %+v", c1)
+	}
+	f.must(f.e.Move(0, "g1f3"))
+	if c2, _ := f.stored(t, k); c2.Reps != c1.Reps || c2.Lapses != 1 {
+		t.Fatalf("second wrong move graded again: %+v", c2)
+	}
+	v = f.must(f.e.Move(0, "d2d4"))
+	if v.Mode != ModeAuto || v.Ply != 1 || len(v.Shapes) > 0 {
+		t.Fatalf("after the right move: %+v", v)
+	}
+	if c3, _ := f.stored(t, k); c3.Reps != c1.Reps {
+		t.Fatalf("right move after a wrong one was graded: %+v", c3)
+	}
+}
+
+func TestLineEndPauses(t *testing.T) {
+	f := newFixture(t)
+	end := f.play(t, f.must(f.e.Start("white", -1)), nil)
+	if end.Mode != ModeLineEnd || end.Eval != "±" || end.Ply != 7 {
+		t.Fatalf("line end: %+v", end)
+	}
+	if v := f.must(f.e.Advance(end.Ply)); !reflect.DeepEqual(v, end) {
+		t.Fatalf("Advance moved past the line end: %+v", v)
+	}
+	if v := f.must(f.e.Current()); !reflect.DeepEqual(v, end) {
+		t.Fatalf("Current differs at line end: %+v", v)
+	}
+	if v := f.must(f.e.NextLine()); v.Mode == ModeLineEnd || v.Ply != 0 || v.LineNo != 2 {
+		t.Fatalf("NextLine: %+v", v)
+	}
+}
+
+func TestLineEndNote(t *testing.T) {
+	f := newFixture(t)
+	f.allKnown(t, 5*24*time.Hour, f.card(2, 2)) // only Mini B's Bf4 is new
+	v := f.must(f.e.Start("white", -1))
+	end := f.play(t, v, nil)
+	if end.ChapterName != "Mini B" || end.Note != "Transposes to the line above." || len(end.Comments) != 0 ||
+		!hasShape(end, rep.Shape{Brush: "green", Orig: "e2", Dest: "e3"}) {
+		t.Fatalf("line end: %+v", end)
+	}
+}
+
+func TestQueueOrder(t *testing.T) {
+	f := newFixture(t)
+	f.known(t, f.card(2, 2), -time.Hour) // Mini B's Bf4 is overdue, everything else new
+	if v := f.must(f.e.Start("white", -1)); v.ChapterName != "Mini B" {
+		t.Fatalf("overdue line not first: %+v", v)
+	}
+
+	g := newFixture(t)
+	for _, k := range []rep.CardKey{g.card(0, 0), g.card(0, 2), g.card(0, 4), g.card(0, 6)} {
+		g.known(t, k, 5*24*time.Hour) // line 0 fully known, lines 1 and 2 hold new cards
+	}
+	g.must(g.e.Start("white", -1))
+	s, _ := g.e.load()
+	if s.LineID != g.r.Lines[1].ID {
+		t.Fatalf("new lines out of study order: got %q, want %q", s.LineID, g.r.Lines[1].ID)
+	}
+}
+
+func TestNewCap(t *testing.T) {
+	f := newFixture(t)
+	if err := f.s.SetNewPerDay(1); err != nil {
+		t.Fatal(err)
+	}
+	f.allKnown(t, 5*24*time.Hour, f.card(0, 6), f.card(1, 4), f.card(2, 2)) // three new cards
+	end := f.play(t, f.must(f.e.Start("white", -1)), nil)                   // learns Nf3
+	if end.Mode != ModeLineEnd {
+		t.Fatalf("first line: %+v", end)
+	}
+	f.now = f.now.Add(10 * time.Minute)
+	v := f.must(f.e.NextLine()) // the recall of Nf3 is due
+	s, _ := f.e.load()
+	if s.LineID != f.r.Lines[0].ID {
+		t.Fatalf("recall line: %q", s.LineID)
+	}
+	f.play(t, v, nil)
+	if v := f.must(f.e.NextLine()); v.Mode != ModeDone || v.Learned != 1 || v.Reviewed != 1 || v.Correct != 1 {
+		t.Fatalf("cap reached and nothing due, want done with summary: %+v", v)
+	}
+}
+
+func TestRecallAfterLearn(t *testing.T) {
+	f := newFixture(t)
+	f.play(t, f.must(f.e.Start("white", -1)), nil)
+	f.now = f.now.Add(10 * time.Minute)
+	if v := f.must(f.e.NextLine()); v.Mode != ModeDrill || v.Ply != 0 {
+		t.Fatalf("learned card did not come back as drill: %+v", v)
+	}
+}
+
+func TestAutoPlaysKnownMoves(t *testing.T) {
+	f := newFixture(t)
+	f.allKnown(t, 5*24*time.Hour, f.card(0, 6))
+	v := f.must(f.e.Start("white", -1))
+	if v.Mode != ModeAuto || !v.AutoAdvance {
+		t.Fatalf("known first move not auto-played: %+v", v)
+	}
+	learned := false
+	f.play(t, v, func(v View) {
+		if v.Mode == ModeDrill {
+			t.Errorf("drill stop at ply %d for a card that is not due", v.Ply)
+		}
+		if v.Mode == ModeLearn {
+			learned = v.Ply == 6
+		}
+	})
+	if !learned {
+		t.Fatal("the new card at ply 6 was not asked")
+	}
+}
+
+func TestSessionRoundTrip(t *testing.T) {
+	f := newFixture(t)
+	v := f.must(f.e.Start("white", -1))
+	v = f.must(f.e.Move(0, "d2d4"))
+	v = f.must(f.e.Advance(v.Ply))
+	v = f.must(f.e.Move(v.Ply, "e2e4")) // wrong
+	e2 := &Engine{Reps: f.e.Reps, Store: f.s, Now: f.e.Now}
+	if got := f.must(e2.Current()); !reflect.DeepEqual(got, v) {
+		t.Fatalf("after restart:\n got %+v\nwant %+v", got, v)
+	}
+}
+
+func TestStaleMoveIgnored(t *testing.T) {
+	f := newFixture(t)
+	f.must(f.e.Start("white", -1))
+	v := f.must(f.e.Move(0, "d2d4"))
+	c1, _ := f.stored(t, f.card(0, 0))
+	again := f.must(f.e.Move(0, "d2d4"))
+	if !reflect.DeepEqual(again, v) {
+		t.Fatalf("stale move changed the view: %+v", again)
+	}
+	if again := f.must(f.e.Move(0, "e2e4")); !reflect.DeepEqual(again, v) {
+		t.Fatalf("stale wrong move changed the view: %+v", again)
+	}
+	if c2, _ := f.stored(t, f.card(0, 0)); c2.Reps != c1.Reps {
+		t.Fatalf("stale move was graded: %+v", c2)
+	}
+	if again := f.must(f.e.Advance(v.Ply + 1)); !reflect.DeepEqual(again, v) {
+		t.Fatalf("stale advance changed the view: %+v", again)
+	}
+}
+
+func TestSessionLineGone(t *testing.T) {
+	f := newFixture(t)
+	if err := f.s.SaveSession([]byte(`{"Side":"white","Chapter":-1,"LineID":"0:a2a4","Ply":1,"Mode":"auto"}`)); err != nil {
+		t.Fatal(err)
+	}
+	v := f.must(f.e.Current())
+	if v.Mode != ModeDone {
+		t.Fatalf("mode %s, want done", v.Mode)
+	}
+	if b, _ := f.s.LoadSession(); b != nil {
+		t.Fatalf("session not cleared: %s", b)
+	}
+	if v := f.must(f.e.Current()); v.Mode != ModeDone {
+		t.Fatalf("no session: mode %s", v.Mode)
+	}
+}
+
+func TestEmptyQueue(t *testing.T) {
+	f := newFixture(t)
+	if err := f.s.SetNewPerDay(1); err != nil {
+		t.Fatal(err)
+	}
+	c, log := srs.Grade(srs.NewCard(f.now), true, f.now)
+	c, log = srs.Grade(c, true, f.now.Add(10*time.Minute))
+	if err := f.s.SaveReview(f.card(0, 0), c, log, true); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(time.Hour)
+	if v := f.must(f.e.Start("white", -1)); v.Mode != ModeDone {
+		t.Fatalf("mode %s, want done", v.Mode)
+	}
+}
+
+func TestChapterScope(t *testing.T) {
+	f := newFixture(t)
+	v := f.must(f.e.Start("white", 1))
+	if v.ChapterName != "Mini B" {
+		t.Fatalf("chapter 1 session started in %q", v.ChapterName)
+	}
+}
+
+func TestReview(t *testing.T) {
+	f := newFixture(t)
+	end := f.play(t, f.must(f.e.Start("white", -1)), nil)
+	v := f.must(f.e.Review(0))
+	if v.Mode != ModeReview || v.ReviewPly != 0 || v.ReviewMax != 7 || v.FEN != rep.StartFEN() || v.LastMove != nil {
+		t.Fatalf("review 0: %+v", v)
+	}
+	v = f.must(f.e.Review(1))
+	if !slices.Equal(v.Comments, []string{"Own comment d4."}) || !hasShape(v, rep.Shape{Brush: "green", Orig: "c1", Dest: "f4"}) ||
+		!slices.Equal(v.LastMove, []string{"d2", "d4"}) {
+		t.Fatalf("review 1: %+v", v)
+	}
+	v = f.must(f.e.Review(3))
+	if !slices.Equal(v.Comments, []string{"Bishop out."}) || v.Symbol != "!" {
+		t.Fatalf("review 3: %+v", v)
+	}
+	if v = f.must(f.e.Review(99)); v.ReviewPly != 7 || v.Eval != "±" || v.FEN != end.FEN {
+		t.Fatalf("review clamps to the end: %+v", v)
+	}
+	if v := f.must(f.e.NextLine()); v.Mode == ModeReview || v.Ply != 0 {
+		t.Fatalf("NextLine from review: %+v", v)
+	}
+}
+
+func TestHome(t *testing.T) {
+	f := newFixture(t)
+	f.known(t, f.card(0, 0), -time.Hour)                                          // d4: learned, due
+	f.known(t, f.card(0, 2), 24*time.Hour)                                        // Bf4: learned, not due
+	f.known(t, rep.CardKey{Side: "white", Pos: "gone", Move: "a2a4"}, -time.Hour) // orphan
+	cards, _ := f.s.Cards("white")
+	h := Home(f.e.Reps, map[rep.Side]map[rep.CardKey]srs.Card{"white": cards}, map[rep.Side]int{"white": 8}, 10, f.now)
+	if len(h.Sides) != 1 {
+		t.Fatalf("sides: %+v", h.Sides)
+	}
+	s := h.Sides[0]
+	want := []ChapterProgress{{Index: 0, Name: "Mini A", Learned: 2, Total: 5}, {Index: 1, Name: "Mini B", Learned: 1, Total: 2}}
+	if s.Side != "white" || s.Due != 1 || s.NewToday != 2 || !reflect.DeepEqual(s.Chapters, want) {
+		t.Fatalf("home: %+v", s)
+	}
+}
