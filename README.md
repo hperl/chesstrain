@@ -72,4 +72,6 @@ move returns), and new moves start as new.
 - `internal/train`: the training engine (queue, modes, annotation rule).
 - `internal/web`: html/template + htmx fragments; `static/app.js` drives the chessground board.
 
-Vendored front-end code is listed in `internal/web/static/vendor/VERSIONS`. chessground is GPL-3.0-or-later.
+## Licence
+
+GPL-3.0 (see `LICENSE`). Vendored front-end code is listed in `internal/web/static/vendor/VERSIONS`: chessground is GPL-3.0-or-later, htmx is 0BSD.
