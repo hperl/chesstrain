@@ -49,16 +49,34 @@ the same session.
 Annotations show only while learning, after a wrong move, at the end of a line and in Review line, never while
 drilling. The **Legend** page explains the arrow colours and symbols.
 
+### Which line comes next
+
+1. **Due moves first:** the line holding the most overdue move (among those, the one with the most due moves).
+2. **Then new lines, most likely first:** each position gets the share of games that reach it, by multiplying how
+   often the opponent plays each move on the way there. The next line is the one whose next new move is most likely
+   to come up in a game; ties go to the line ending in the likelier position, then to study order. So the main lines
+   after 1...d5 come before the Englund, and chapters mix by likelihood.
+
+How often a move is played comes from `repertoire/frequency_{white,black}.json`: Lichess blitz and rapid games at
+1400–1799, blended with your own games. Your games count as much as the Lichess share once a position appeared in
+about 20 of them, so your opponents' habits win where you have the data, and Lichess fills in deeper positions.
+
 ## Updating the repertoire
 
 `repertoire/white.pgn` and `repertoire/black.pgn` are the canonical studies; the old paths in `~/Chess` are symlinks
 to them, so the study pipeline writes here. After a change:
 
 ```sh
-go generate ./...   # refresh the python-chess parity fixtures (needs uv)
+export LICHESS_TOKEN=...                                   # a Lichess API token (the explorer needs one)
+export CHESSTRAIN_GAMES=~/Chess/chesscom.pgn,~/Chess/lichess.pgn   # optional: your games, to recount them
+go generate ./...   # refresh the parity fixtures (needs uv) and the move frequencies
 go test ./...
 go install .        # rebuild with the new embedded studies, then restart chesstrain
 ```
+
+Only positions new to the frequency files are looked up, so this is quick after a small edit. Without
+`LICHESS_TOKEN` the saved figures are kept and new positions share their parent's likelihood evenly. In each games
+file you are the player named in most games; daily and correspondence games are skipped.
 
 Progress is kept per position and move, so it survives edits: a removed move's progress is kept (and comes back if the
 move returns), and new moves start as new.
@@ -67,6 +85,7 @@ move returns), and new moves start as new.
 
 - `internal/pgn`: PGN movetext reader (keeps every NAG, unlike most libraries).
 - `internal/rep`: move tree, cards (position + expected move), lines.
+- `internal/freq`: move frequencies (Lichess explorer + your games); `tools/freqgen` regenerates them.
 - `internal/srs`: FSRS scheduling.
 - `internal/store`: SQLite (cards, review log, settings, saved session).
 - `internal/train`: the training engine (queue, modes, annotation rule).

@@ -1,6 +1,7 @@
 package rep
 
 import (
+	"math"
 	"os"
 	"regexp"
 	"slices"
@@ -100,5 +101,43 @@ func TestLegalDests(t *testing.T) {
 	d := LegalDests(StartFEN())
 	if !slices.Equal(d["e2"], []string{"e3", "e4"}) || !slices.Equal(d["g1"], []string{"f3", "h3"}) {
 		t.Fatalf("dests e2=%v g1=%v", d["e2"], d["g1"])
+	}
+}
+
+func TestSetReach(t *testing.T) {
+	data, err := os.ReadFile("testdata/mini.pgn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := load(t, "white", data)
+	probs := map[string]float64{"d7d5": 0.5, "g8f6": 0.4, "c7c5": 0.2} // e6, Nc6 and g6 have no data
+	r.SetReach(func(_, uci string) (float64, bool) {
+		p, ok := probs[uci]
+		return p, ok
+	})
+	main, side, b := r.Lines[0].Nodes, r.Lines[1].Nodes, r.Lines[2].Nodes
+	for _, c := range []struct {
+		name string
+		n    *Node
+		want float64
+	}{
+		{"1.d4 (own move, always played)", main[0], 1},
+		{"1...d5", main[1], 0.5},
+		{"2.Bf4", main[2], 0.5},
+		{"2...Nf6 after 1...d5", main[3], 0.5 * 0.4},
+		{"2...c5", side[3], 0.5 * 0.2},
+		{"3...e6 (no data, only reply)", main[5], 0.5 * 0.4},
+		{"1...Nf6 in Mini B", b[1], 0.4},
+		{"2...g6 (no data, only reply)", b[3], 0.4},
+	} {
+		if math.Abs(c.n.Reach-c.want) > 1e-9 {
+			t.Errorf("%s: Reach = %v, want %v", c.name, c.n.Reach, c.want)
+		}
+	}
+
+	// Without data anywhere, the parent's reach is split among the repertoire's replies.
+	r.SetReach(func(string, string) (float64, bool) { return 0, false })
+	if main[3].Reach != 0.5 || side[3].Reach != 0.5 {
+		t.Errorf("even split: Nf6 %v, c5 %v; want 0.5 each", main[3].Reach, side[3].Reach)
 	}
 }

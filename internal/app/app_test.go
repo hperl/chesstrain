@@ -129,3 +129,22 @@ func TestRunFlagsOverride(t *testing.T) {
 		t.Fatal("Run did not stop after cancel")
 	}
 }
+
+func TestLoadRepertoireUsesFrequencies(t *testing.T) {
+	pgn := []byte("[Event \"a\"]\n[Result \"*\"]\n\n1. d4 d5 ( 1... e5 ) 2. Bf4 *\n")
+	freqJSON := []byte(`{"positions": {"rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq -":
+		{"db": {"total": 100, "moves": {"d7d5": 50, "e7e5": 6}}}}}`)
+	r, err := loadRepertoire("white", pgn, freqJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d5, e5 := r.Chapters[0].Moves[0].Children[0], r.Chapters[0].Moves[0].Children[1]
+	if d5.Reach != 0.5 || e5.Reach != 0.06 {
+		t.Fatalf("Reach: 1...d5 %v, 1...e5 %v; want 0.5 and 0.06", d5.Reach, e5.Reach)
+	}
+
+	// Without frequency data every reach stays 0, so the queue keeps study order.
+	if r, err = loadRepertoire("white", pgn, nil); err != nil || r.Chapters[0].Moves[0].Children[0].Reach != 0 {
+		t.Fatalf("no data: %v, reach %v", err, r.Chapters[0].Moves[0].Children[0].Reach)
+	}
+}

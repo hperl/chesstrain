@@ -33,6 +33,7 @@ type Node struct {
 	NAGs      []int
 	Parent    *Node // nil for first moves
 	Children  []*Node
+	Reach     float64 // share of games reaching the position after this move; see SetReach (0 without data)
 }
 
 // CardKey identifies a card: the position before the move and the expected move.
@@ -169,6 +170,29 @@ func build(ps []*pgn.Node, pos *chess.Position, parent *Node, ply int, own chess
 		out = append(out, n)
 	}
 	return out, nil
+}
+
+// SetReach sets every node's Reach from prob, the share of games in which the opponent plays a move (UCI) from a
+// position key. Own moves are always played. Where prob has no data, the reach is split evenly among the
+// repertoire's replies.
+func (r *Repertoire) SetReach(prob func(pos, uci string) (float64, bool)) {
+	var walk func(ns []*Node, reach float64)
+	walk = func(ns []*Node, reach float64) {
+		for _, n := range ns {
+			n.Reach = reach
+			if !n.Own {
+				if p, ok := prob(n.KeyBefore, n.UCI); ok {
+					n.Reach = reach * p
+				} else {
+					n.Reach = reach / float64(len(ns))
+				}
+			}
+			walk(n.Children, n.Reach)
+		}
+	}
+	for _, ch := range r.Chapters {
+		walk(ch.Moves, 1)
+	}
 }
 
 // Card returns the card this move answers. Only meaningful when n.Own.

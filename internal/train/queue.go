@@ -1,6 +1,7 @@
 package train
 
 import (
+	"slices"
 	"time"
 
 	"github.com/hperl/chesstrain/internal/rep"
@@ -12,7 +13,8 @@ func inScope(chapter int, l *rep.Line) bool { return chapter < 0 || l.Chapter ==
 
 // pick chooses the next line:
 //  1. the most overdue due card; among the lines holding it, the one with the most due cards (study order on ties);
-//  2. else, while today's new-card limit isn't reached, the first line in study order with an unseen card;
+//  2. else, while today's new-card limit isn't reached, the line with an unseen card that is most likely to come up
+//     in a game (see nextNew);
 //  3. else none (-1).
 //
 // A line chosen for its due card may still introduce new cards; the daily limit may be overshot to finish it.
@@ -49,12 +51,35 @@ func pick(r *rep.Repertoire, chapter int, cards map[rep.CardKey]srs.Card, newLef
 	if newLeft <= 0 {
 		return -1
 	}
+	return nextNew(r, func(l *rep.Line) bool { return inScope(chapter, l) }, func(k rep.CardKey) bool {
+		_, seen := cards[k]
+		return !seen
+	})
+}
+
+// nextNew returns the index of the line to learn next among those include accepts: the one whose new cards sit in the
+// positions most likely to come up in a game. Lines are compared by the reach of their first new card, then their
+// second, and so on; a line that runs out of new cards first loses, and full ties keep study order. Without
+// frequency data every Reach is 0, which leaves study order. -1 if no line holds a new card.
+func nextNew(r *rep.Repertoire, include func(*rep.Line) bool, isNew func(rep.CardKey) bool) int {
+	best := -1
+	var bestReach, reach []float64
 	for i := range r.Lines {
-		if l := &r.Lines[i]; inScope(chapter, l) && unseenCount(r, l, cards) > 0 {
-			return i
+		l := &r.Lines[i]
+		if !include(l) {
+			continue
+		}
+		reach = reach[:0]
+		for _, n := range l.Nodes {
+			if n.Own && isNew(n.Card(r.Side)) {
+				reach = append(reach, n.Reach)
+			}
+		}
+		if len(reach) > 0 && (best < 0 || slices.Compare(reach, bestReach) > 0) {
+			best, bestReach = i, append(bestReach[:0], reach...)
 		}
 	}
-	return -1
+	return best
 }
 
 func dueCount(r *rep.Repertoire, l *rep.Line, cards map[rep.CardKey]srs.Card, now time.Time) int {
@@ -69,21 +94,9 @@ func dueCount(r *rep.Repertoire, l *rep.Line, cards map[rep.CardKey]srs.Card, no
 	return n
 }
 
-func unseenCount(r *rep.Repertoire, l *rep.Line, cards map[rep.CardKey]srs.Card) int {
-	n := 0
-	for _, node := range l.Nodes {
-		if node.Own {
-			if _, ok := cards[node.Card(r.Side)]; !ok {
-				n++
-			}
-		}
-	}
-	return n
-}
-
 // linesLeft estimates how many more lines the session holds after the current one. Due cards are covered greedily
 // (the line with the most uncovered due cards first, as pick does), since one line clears every due card on it;
-// then lines with unseen cards follow until today's new-card limit would be used up.
+// then lines with unseen cards follow, in the order pick takes them, until today's new-card limit would be used up.
 func linesLeft(r *rep.Repertoire, chapter int, current string, cards map[rep.CardKey]srs.Card, newLeft int, now time.Time) int {
 	var scope []*rep.Line
 	uncovered := map[rep.CardKey]bool{}
@@ -151,24 +164,23 @@ func linesLeft(r *rep.Repertoire, chapter int, current string, cards map[rep.Car
 			delete(seenNew, k)
 		}
 	}
-	for _, l := range scope {
-		if newCount >= newLeft {
+	isNew := func(k rep.CardKey) bool {
+		_, ok := cards[k]
+		return !ok && !seenNew[k]
+	}
+	include := func(l *rep.Line) bool { return inScope(chapter, l) && l.ID != current }
+	for newCount < newLeft {
+		i := nextNew(r, include, isNew)
+		if i < 0 {
 			break
 		}
-		fresh := false
-		for _, node := range l.Nodes {
-			if !node.Own {
-				continue
-			}
-			k := node.Card(r.Side)
-			if _, ok := cards[k]; !ok && !seenNew[k] {
-				seenNew[k], fresh = true, true
+		for _, node := range r.Lines[i].Nodes {
+			if k := node.Card(r.Side); node.Own && isNew(k) {
+				seenNew[k] = true
 				newCount++
 			}
 		}
-		if fresh {
-			left++
-		}
+		left++
 	}
 	return left
 }

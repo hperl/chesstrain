@@ -265,6 +265,48 @@ func TestQueueOrder(t *testing.T) {
 	}
 }
 
+// Frequency data for the mini lines: line 0 reaches 1...d5 0.3, 2...Nf6 0.12; line 1 1...d5 0.3, 2...c5 0.18; line 2
+// 1...Nf6 0.6, 2...g6 0.006.
+func (f *fixture) setReach() {
+	probs := map[*rep.Node]float64{
+		f.r.Lines[0].Nodes[1]: 0.3,  // 1...d5
+		f.r.Lines[0].Nodes[3]: 0.4,  // 2...Nf6
+		f.r.Lines[1].Nodes[3]: 0.6,  // 2...c5
+		f.r.Lines[2].Nodes[1]: 0.6,  // 1...Nf6
+		f.r.Lines[2].Nodes[3]: 0.01, // 2...g6
+	}
+	byMove := map[[2]string]float64{}
+	for n, p := range probs {
+		byMove[[2]string{n.KeyBefore, n.UCI}] = p
+	}
+	f.r.SetReach(func(pos, uci string) (float64, bool) {
+		p, ok := byMove[[2]string{pos, uci}]
+		return p, ok
+	})
+}
+
+func TestNewLinesMostLikelyFirst(t *testing.T) {
+	// Every line starts with the unseen 1.d4, so the second new position decides: 2.Bf4 after 1...Nf6 (0.6) beats
+	// 2.Bf4 after 1...d5 (0.3), although line 2 is short and ends in a rare position.
+	f := newFixture(t)
+	f.setReach()
+	f.must(f.e.Start("white", -1))
+	if s, _ := f.e.load(); s.LineID != f.r.Lines[2].ID {
+		t.Fatalf("first new line: got %q, want %q", s.LineID, f.r.Lines[2].ID)
+	}
+
+	// With line 2 known, lines 0 and 1 share 2.Bf4 after 1...d5; then 3.e3 after 2...c5 (0.18) beats 3.e3 after
+	// 2...Nf6 (0.12).
+	g := newFixture(t)
+	g.setReach()
+	g.known(t, g.card(2, 0), 5*24*time.Hour)
+	g.known(t, g.card(2, 2), 5*24*time.Hour)
+	g.must(g.e.Start("white", -1))
+	if s, _ := g.e.load(); s.LineID != g.r.Lines[1].ID {
+		t.Fatalf("next new line: got %q, want %q", s.LineID, g.r.Lines[1].ID)
+	}
+}
+
 func TestNewCap(t *testing.T) {
 	f := newFixture(t)
 	if err := f.s.SetNewPerDay(1); err != nil {

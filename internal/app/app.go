@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hperl/chesstrain/internal/freq"
 	"github.com/hperl/chesstrain/internal/rep"
 	"github.com/hperl/chesstrain/internal/store"
 	"github.com/hperl/chesstrain/internal/train"
@@ -111,7 +112,11 @@ func Run(ctx context.Context, args []string, stdout io.Writer) error {
 		side rep.Side
 		file string
 		data []byte
-	}{{"white", *whiteFile, repertoire.White()}, {"black", *blackFile, repertoire.Black()}} {
+		freq []byte
+	}{
+		{"white", *whiteFile, repertoire.White(), repertoire.WhiteFrequency()},
+		{"black", *blackFile, repertoire.Black(), repertoire.BlackFrequency()},
+	} {
 		data := src.data
 		if src.file != "" {
 			b, err := os.ReadFile(src.file)
@@ -120,7 +125,7 @@ func Run(ctx context.Context, args []string, stdout io.Writer) error {
 			}
 			data = b
 		}
-		r, err := rep.Load(src.side, data)
+		r, err := loadRepertoire(src.side, data, src.freq)
 		if err != nil {
 			return fmt.Errorf("%s repertoire: %w", src.side, err)
 		}
@@ -162,4 +167,22 @@ func Run(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 	return nil
+}
+
+// loadRepertoire builds a repertoire and, when there is frequency data, sets how likely each position is, so new
+// lines come most likely first. Positions are matched by key, so the data also fits a study passed with --white or
+// --black as far as it shares positions with the embedded one.
+func loadRepertoire(side rep.Side, pgnData, freqData []byte) (*rep.Repertoire, error) {
+	r, err := rep.Load(side, pgnData)
+	if err != nil {
+		return nil, err
+	}
+	t, err := freq.Load(freqData)
+	if err != nil {
+		return nil, fmt.Errorf("frequencies: %w", err)
+	}
+	if len(t.Positions) > 0 {
+		r.SetReach(t.Prob)
+	}
+	return r, nil
 }
