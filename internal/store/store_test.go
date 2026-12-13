@@ -132,3 +132,45 @@ func TestSessionBlob(t *testing.T) {
 func TestOpenCreatesFolder(t *testing.T) {
 	open(t, filepath.Join(t.TempDir(), "a", "b", "trainer.db"))
 }
+
+func TestExtraNewToday(t *testing.T) {
+	loc, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := open(t, filepath.Join(t.TempDir(), "t.db"))
+	evening := time.Date(2026, 12, 13, 23, 50, 0, 0, loc)
+	extra := func(side rep.Side, at time.Time) int {
+		t.Helper()
+		n, err := s.ExtraNewToday(side, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := extra("white", evening); n != 0 {
+		t.Fatalf("default extra = %d, want 0", n)
+	}
+	for range 2 {
+		if err := s.AddExtraNew("white", evening, 10); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := extra("white", evening); n != 20 {
+		t.Errorf("after two batches: %d, want 20", n)
+	}
+	if n := extra("black", evening); n != 0 {
+		t.Errorf("black got White's extra: %d", n)
+	}
+	// The extra lasts until local midnight; a batch on the next day starts from zero.
+	morning := evening.Add(20 * time.Minute)
+	if n := extra("white", morning); n != 0 {
+		t.Errorf("next day: %d, want 0", n)
+	}
+	if err := s.AddExtraNew("white", morning, 5); err != nil {
+		t.Fatal(err)
+	}
+	if n := extra("white", morning); n != 5 {
+		t.Errorf("batch on the next day: %d, want 5", n)
+	}
+}

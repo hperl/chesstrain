@@ -45,6 +45,9 @@ the same session.
 - **End of line:** the board stays on the final position with the last comment, your last move's arrows and the
   evaluation. **Next line** goes on; **Review line** steps through the whole line with every comment (arrow keys
   work).
+- **Done for now:** nothing is due and today's new moves are learned. On days with more time, **Learn 10 more**
+  (your daily number) adds one more batch of new moves for today only, on the done screen and on the home page;
+  tomorrow the normal limit applies again.
 
 Annotations show only while learning, after a wrong move, at the end of a line and in Review line, never while
 drilling. The **Legend** page explains the arrow colours and symbols.

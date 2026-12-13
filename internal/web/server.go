@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/hperl/chesstrain/internal/rep"
-	"github.com/hperl/chesstrain/internal/srs"
 	"github.com/hperl/chesstrain/internal/store"
 	"github.com/hperl/chesstrain/internal/train"
 )
@@ -96,6 +95,7 @@ func New(e *train.Engine, s *store.Store) http.Handler {
 	mux.HandleFunc("POST /train/advance", srv.advance)
 	mux.HandleFunc("POST /train/move", srv.move)
 	mux.HandleFunc("POST /train/next", srv.next)
+	mux.HandleFunc("POST /train/more", srv.more)
 	mux.HandleFunc("GET /train/review", srv.review)
 	mux.HandleFunc("GET /legend", func(w http.ResponseWriter, r *http.Request) { srv.page(w, "legend", nil) })
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(Health)) })
@@ -135,23 +135,15 @@ type homeData struct {
 }
 
 func (srv *server) home(w http.ResponseWriter, r *http.Request) {
-	now := srv.e.Now()
 	perDay, err := srv.s.NewPerDay()
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	cards := map[rep.Side]map[rep.CardKey]srs.Card{}
-	introduced := map[rep.Side]int{}
-	for side := range srv.e.Reps {
-		if cards[side], err = srv.s.Cards(side); err != nil {
-			fail(w, err)
-			return
-		}
-		if introduced[side], err = srv.s.IntroducedToday(side, now); err != nil {
-			fail(w, err)
-			return
-		}
+	h, err := srv.e.Home()
+	if err != nil {
+		fail(w, err)
+		return
 	}
 	cur, err := srv.e.Current()
 	if err != nil {
@@ -159,7 +151,7 @@ func (srv *server) home(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	srv.page(w, "home", homeData{
-		HomeView:  train.Home(srv.e.Reps, cards, introduced, perDay, now),
+		HomeView:  h,
 		NewPerDay: perDay,
 		Resume:    cur.Mode != train.ModeDone,
 	})
@@ -193,7 +185,11 @@ func (srv *server) start(w http.ResponseWriter, r *http.Request) {
 		}
 		chapter = n
 	}
-	if _, err := srv.e.Start(side, chapter); err != nil {
+	start := func() (train.View, error) { return srv.e.Start(side, chapter) }
+	if r.FormValue("more") != "" {
+		start = func() (train.View, error) { return srv.e.StartMore(side) }
+	}
+	if _, err := start(); err != nil {
 		fail(w, err)
 		return
 	}
@@ -244,6 +240,13 @@ func (srv *server) move(w http.ResponseWriter, r *http.Request) {
 func (srv *server) next(w http.ResponseWriter, r *http.Request) {
 	if seq, ok := formInt(w, r, "seq"); ok {
 		v, err := srv.e.NextLine(seq)
+		srv.fragment(w, v, err)
+	}
+}
+
+func (srv *server) more(w http.ResponseWriter, r *http.Request) {
+	if seq, ok := formInt(w, r, "seq"); ok {
+		v, err := srv.e.LearnMore(seq)
 		srv.fragment(w, v, err)
 	}
 }

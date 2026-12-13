@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/open-spaced-repetition/go-fsrs/v4"
@@ -165,6 +166,36 @@ func (s *Store) SetNewPerDay(n int) error {
 	}
 	_, err := s.db.Exec(`INSERT INTO settings (key, value) VALUES ('new_per_day', ?)
 		ON CONFLICT (key) DO UPDATE SET value = excluded.value`, strconv.Itoa(n))
+	return err
+}
+
+// ExtraNewToday is how many new cards beyond the daily limit the user asked for today (local date of now).
+func (s *Store) ExtraNewToday(side rep.Side, now time.Time) (int, error) {
+	var v string
+	err := s.db.QueryRow(`SELECT value FROM settings WHERE key = ?`, "extra_new_"+string(side)).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	day, count, ok := strings.Cut(v, " ")
+	n, convErr := strconv.Atoi(count)
+	if !ok || convErr != nil || day != now.Format(time.DateOnly) {
+		return 0, nil
+	}
+	return n, nil
+}
+
+// AddExtraNew raises today's new-card limit for side by n; it lapses at local midnight.
+func (s *Store) AddExtraNew(side rep.Side, now time.Time, n int) error {
+	cur, err := s.ExtraNewToday(side, now)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO settings (key, value) VALUES (?, ?)
+		ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+		"extra_new_"+string(side), now.Format(time.DateOnly)+" "+strconv.Itoa(cur+n))
 	return err
 }
 

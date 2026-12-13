@@ -20,6 +20,8 @@ type CardStore interface {
 	SaveReview(rep.CardKey, srs.Card, fsrs.ReviewLog, bool) error
 	IntroducedToday(rep.Side, time.Time) (int, error)
 	NewPerDay() (int, error)
+	ExtraNewToday(rep.Side, time.Time) (int, error)
+	AddExtraNew(rep.Side, time.Time, int) error
 	SaveSession([]byte) error
 	LoadSession() ([]byte, error)
 	ClearSession() error
@@ -71,6 +73,78 @@ func (e *Engine) Start(side rep.Side, chapter int) (View, error) {
 		return View{}, err
 	}
 	return e.persist(s)
+}
+
+// LearnMore raises today's new-card limit by one more batch (the daily limit) and goes on training, from the done
+// view with this seq. Stale requests, including a second tap on the same done view, return the current view.
+func (e *Engine) LearnMore(seq int) (View, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s, err := e.load()
+	if err != nil || s == nil || s.Seq != seq || s.Mode != ModeDone || e.Reps[s.Side] == nil {
+		return e.renderOr(s, err)
+	}
+	if err := e.grantMore(s.Side); err != nil {
+		return View{}, err
+	}
+	if err := e.nextLine(s); err != nil {
+		return View{}, err
+	}
+	return e.persist(s)
+}
+
+// StartMore is LearnMore from the start page: it grants the batch unless today's limit still has room (so a repeated
+// request adds nothing) and starts a session for the whole side.
+func (e *Engine) StartMore(side rep.Side) (View, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.Reps[side] == nil {
+		return View{}, fmt.Errorf("unknown side %q", side)
+	}
+	if err := e.grantMore(side); err != nil {
+		return View{}, err
+	}
+	s := &Session{Side: side, Chapter: -1}
+	if err := e.nextLine(s); err != nil {
+		return View{}, err
+	}
+	return e.persist(s)
+}
+
+// grantMore gives today a fresh batch of new cards, the size of the daily limit, if the limit is used up.
+func (e *Engine) grantMore(side rep.Side) error {
+	now := e.Now()
+	left, err := e.newLeft(side, now)
+	if err != nil || left > 0 {
+		return err
+	}
+	perDay, err := e.Store.NewPerDay()
+	if err != nil {
+		return err
+	}
+	return e.Store.AddExtraNew(side, now, perDay-left) // left ≤ 0: a finished line may have overshot the limit
+}
+
+// Home computes the start page from the store.
+func (e *Engine) Home() (HomeView, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := e.Now()
+	perDay, err := e.Store.NewPerDay()
+	if err != nil {
+		return HomeView{}, err
+	}
+	cards := map[rep.Side]map[rep.CardKey]srs.Card{}
+	newLeft := map[rep.Side]int{}
+	for side := range e.Reps {
+		if cards[side], err = e.Store.Cards(side); err != nil {
+			return HomeView{}, err
+		}
+		if newLeft[side], err = e.newLeft(side, now); err != nil {
+			return HomeView{}, err
+		}
+	}
+	return Home(e.Reps, cards, newLeft, perDay, now), nil
 }
 
 // Current returns the saved session's view, or a done view if there is none.
@@ -253,7 +327,11 @@ func (e *Engine) newLeft(side rep.Side, now time.Time) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return perDay - introduced, nil
+	extra, err := e.Store.ExtraNewToday(side, now)
+	if err != nil {
+		return 0, err
+	}
+	return perDay + extra - introduced, nil
 }
 
 // nextLine moves s to the next line in the queue, or to done.
@@ -325,6 +403,30 @@ func (e *Engine) renderOr(s *Session, err error) (View, error) {
 	return e.render(s)
 }
 
+// more is how many new cards LearnMore would add for a finished session: the daily limit, or 0 if every card in
+// the session's scope is already known.
+func (e *Engine) more(s *Session) (int, error) {
+	r := e.Reps[s.Side]
+	if r == nil {
+		return 0, nil
+	}
+	cards, err := e.Store.Cards(s.Side)
+	if err != nil {
+		return 0, err
+	}
+	for k, lines := range r.CardLines {
+		if _, seen := cards[k]; seen {
+			continue
+		}
+		for _, i := range lines {
+			if inScope(s.Chapter, &r.Lines[i]) {
+				return e.Store.NewPerDay()
+			}
+		}
+	}
+	return 0, nil
+}
+
 func summary(s *Session, v View) View {
 	v.Reviewed, v.Correct, v.Learned = s.Reviewed, s.Correct, s.Learned
 	return v
@@ -336,7 +438,10 @@ func (e *Engine) render(s *Session) (View, error) {
 		return View{Mode: ModeDone}, nil
 	}
 	if s.Mode == ModeDone {
-		return summary(s, View{Seq: s.Seq, Side: string(s.Side), Orientation: string(s.Side), Mode: ModeDone}), nil
+		v := summary(s, View{Seq: s.Seq, Side: string(s.Side), Orientation: string(s.Side), Mode: ModeDone})
+		more, err := e.more(s)
+		v.More = more
+		return v, err
 	}
 	r, line := e.line(s)
 	if line == nil || s.Ply > len(line.Nodes) {

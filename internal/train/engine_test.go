@@ -471,14 +471,80 @@ func TestHome(t *testing.T) {
 	f.known(t, f.card(0, 2), 24*time.Hour)                                        // Bf4: learned, not due
 	f.known(t, rep.CardKey{Side: "white", Pos: "gone", Move: "a2a4"}, -time.Hour) // orphan
 	cards, _ := f.s.Cards("white")
-	h := Home(f.e.Reps, map[rep.Side]map[rep.CardKey]srs.Card{"white": cards}, map[rep.Side]int{"white": 8}, 10, f.now)
+	h := Home(f.e.Reps, map[rep.Side]map[rep.CardKey]srs.Card{"white": cards}, map[rep.Side]int{"white": 2}, 10, f.now)
 	if len(h.Sides) != 1 {
 		t.Fatalf("sides: %+v", h.Sides)
 	}
 	s := h.Sides[0]
 	want := []ChapterProgress{{Index: 0, Name: "Mini A", Learned: 2, Total: 5}, {Index: 1, Name: "Mini B", Learned: 1, Total: 2}}
-	if s.Side != "white" || s.Due != 1 || s.NewToday != 2 || !reflect.DeepEqual(s.Chapters, want) {
+	if s.Side != "white" || s.Due != 1 || s.NewToday != 2 || s.More != 0 || !reflect.DeepEqual(s.Chapters, want) {
 		t.Fatalf("home: %+v", s)
+	}
+
+	// Nothing due and today's limit used up, with moves still to learn: offer another batch.
+	f.known(t, f.card(0, 0), 24*time.Hour)
+	cards, _ = f.s.Cards("white")
+	h = Home(f.e.Reps, map[rep.Side]map[rep.CardKey]srs.Card{"white": cards}, map[rep.Side]int{"white": 0}, 10, f.now)
+	if s := h.Sides[0]; s.Due != 0 || s.NewToday != 0 || s.More != 10 {
+		t.Fatalf("home with the limit used up: %+v", s)
+	}
+}
+
+func TestLearnMore(t *testing.T) {
+	f := newFixture(t)
+	if err := f.s.SetNewPerDay(1); err != nil {
+		t.Fatal(err)
+	}
+	f.allKnown(t, 5*24*time.Hour, f.card(0, 6), f.card(1, 4), f.card(2, 2)) // three new cards
+	end := f.play(t, f.must(f.e.Start("white", -1)), nil)                   // learns one: today's limit is used
+	f.now = f.now.Add(10 * time.Minute)
+	f.play(t, f.must(f.e.NextLine(end.Seq)), nil) // the recall
+	done := f.must(f.e.NextLine(f.seq()))
+	if done.Mode != ModeDone || done.More != 1 {
+		t.Fatalf("done with new moves left should offer one more batch of 1: %+v", done)
+	}
+	if h, err := f.e.Home(); err != nil || h.Sides[0].More != 1 || h.Sides[0].NewToday != 0 {
+		t.Fatalf("home should offer more too: %+v, %v", h, err)
+	}
+
+	if v := f.must(f.e.LearnMore(done.Seq - 1)); v.Mode != ModeDone {
+		t.Fatalf("stale Learn more started training: %+v", v)
+	}
+	if v := f.must(f.e.LearnMore(done.Seq)); v.Mode == ModeDone {
+		t.Fatalf("Learn more did not start a new line: %+v", v)
+	}
+	f.must(f.e.LearnMore(done.Seq)) // a double tap from the same done view
+	if n, err := f.s.ExtraNewToday("white", f.now); err != nil || n != 1 {
+		t.Fatalf("extra today = %d, %v; want exactly one batch of 1", n, err)
+	}
+	if h, _ := f.e.Home(); h.Sides[0].NewToday != 1 {
+		t.Fatalf("home after Learn more: %+v", h.Sides[0])
+	}
+
+	// From the home page: the same batch, also granted only once.
+	h := newFixture(t)
+	if err := h.s.SetNewPerDay(1); err != nil {
+		t.Fatal(err)
+	}
+	h.allKnown(t, 5*24*time.Hour, h.card(1, 4), h.card(2, 2))
+	learned, _ := h.stored(t, h.card(0, 0))
+	if err := h.s.SaveReview(h.card(0, 6), learned, fsrs.ReviewLog{Rating: fsrs.Good, Review: h.now}, true); err != nil {
+		t.Fatal(err) // one card introduced today: the limit of 1 is used
+	}
+	for range 2 {
+		if v := h.must(h.e.StartMore("white")); v.Mode == ModeDone {
+			t.Fatalf("StartMore did not start a new line: %+v", v)
+		}
+	}
+	if n, _ := h.s.ExtraNewToday("white", h.now); n != 1 {
+		t.Fatalf("StartMore twice: extra = %d, want 1", n)
+	}
+
+	// Everything learned: nothing more to offer.
+	g := newFixture(t)
+	g.allKnown(t, 5*24*time.Hour)
+	if v := g.must(g.e.Start("white", -1)); v.Mode != ModeDone || v.More != 0 {
+		t.Fatalf("all learned: %+v", v)
 	}
 }
 

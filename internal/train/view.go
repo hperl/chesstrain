@@ -46,6 +46,7 @@ type View struct {
 	ReviewPly, ReviewMax int
 	Reviewed, Correct    int
 	Learned              int
+	More                 int // done: new cards LearnMore would add (0 = everything in scope is known)
 }
 
 // HomeView summarises both sides for the start page.
@@ -55,6 +56,7 @@ type HomeView struct{ Sides []SideSummary }
 type SideSummary struct {
 	Side          rep.Side
 	Due, NewToday int
+	More          int // new cards a "learn more" request adds (0 = not offered: something to train, or all learned)
 	Chapters      []ChapterProgress
 }
 
@@ -66,9 +68,10 @@ type ChapterProgress struct {
 	Total   int
 }
 
-// Home computes the start page. Stored cards that are no longer in the repertoire are ignored.
+// Home computes the start page from each side's room for new cards today (newLeft, may be negative after a finished
+// line overshot the limit). Stored cards that are no longer in the repertoire are ignored.
 func Home(reps map[rep.Side]*rep.Repertoire, cards map[rep.Side]map[rep.CardKey]srs.Card,
-	introduced map[rep.Side]int, newPerDay int, now time.Time) HomeView {
+	newLeft map[rep.Side]int, newPerDay int, now time.Time) HomeView {
 	var h HomeView
 	for _, side := range []rep.Side{"white", "black"} {
 		r := reps[side]
@@ -87,7 +90,10 @@ func Home(reps map[rep.Side]*rep.Repertoire, cards map[rep.Side]map[rep.CardKey]
 				sum.Due++
 			}
 		}
-		sum.NewToday = max(0, min(newPerDay-introduced[side], unseen))
+		sum.NewToday = max(0, min(newLeft[side], unseen))
+		if sum.Due == 0 && sum.NewToday == 0 && unseen > 0 {
+			sum.More = newPerDay
+		}
 		for _, ch := range r.Chapters {
 			p := ChapterProgress{Index: ch.Index, Name: ch.Name, Total: len(ch.Cards)}
 			for _, k := range ch.Cards {

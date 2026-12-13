@@ -2,7 +2,12 @@
 {{- if eq .Mode "done"}}
   <h2>{{if .Side}}Done for now{{else}}Nothing to train{{end}}</h2>
   {{if .Side}}<p>Reviewed {{.Reviewed}}, correct {{.Correct}}, new learned {{.Learned}}.</p>{{end}}
-  <p><a class="button primary" href="/">Home</a></p>
+  <p class="buttons">
+    {{- if .More}}
+    <button class="primary" hx-post="/train/more" hx-vals='{"seq": {{.Seq}}}' hx-target="#train" hx-swap="outerHTML">Learn {{.More}} more</button>
+    {{- end}}
+    <a class="button{{if not .More}} primary{{end}}" href="/">Home</a>
+  </p>
 {{- else}}
   <p class="where">{{.ChapterName}} · line {{.LineNo}} of {{.LineCount}}</p>
   {{- if .Message}}<p class="message">{{.Message}}</p>{{end}}

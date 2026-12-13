@@ -227,3 +227,59 @@ func TestCrossSiteRequestsRejected(t *testing.T) {
 		t.Errorf("same-origin request: %d, want 200", res.StatusCode)
 	}
 }
+
+// limitUsed stores every card but two new ones as learned, with one of them introduced today, so a daily limit of 1
+// is used up while new moves remain.
+func (v *env) limitUsed() {
+	v.t.Helper()
+	if err := v.s.SetNewPerDay(1); err != nil {
+		v.t.Fatal(err)
+	}
+	newOnes := map[rep.CardKey]bool{v.r.Lines[1].Nodes[4].Card("white"): true, v.r.Lines[2].Nodes[2].Card("white"): true}
+	today := v.r.Lines[0].Nodes[6].Card("white")
+	for k := range v.r.CardLines {
+		if newOnes[k] {
+			continue
+		}
+		c := srs.Card{Due: v.now.Add(72 * time.Hour), Stability: 5, Difficulty: 5, ScheduledDays: 5, Reps: 3,
+			State: fsrs.Review, LastReview: v.now.Add(-48 * time.Hour)}
+		log := fsrs.ReviewLog{Rating: fsrs.Good, Review: c.LastReview}
+		if k == today {
+			log.Review = v.now // introduced_at is the review time
+		}
+		if err := v.s.SaveReview(k, c, log, k == today); err != nil {
+			v.t.Fatal(err)
+		}
+	}
+}
+
+func TestLearnMoreFromDoneScreen(t *testing.T) {
+	v := newEnv(t)
+	v.limitUsed()
+	v.do("POST", "/train/white", url.Values{})
+	_, page := v.do("GET", "/train", nil)
+	if attr(t, page, "data-mode") != "done" || !strings.Contains(page, `hx-post="/train/more"`) ||
+		!strings.Contains(page, "Learn 1 more") {
+		t.Fatalf("done page without Learn more:\n%s", page)
+	}
+	code, frag := v.do("POST", "/train/more", url.Values{"seq": {attr(t, page, "data-seq")}})
+	if code != 200 || attr(t, frag, "data-mode") == "done" {
+		t.Fatalf("Learn more: %d\n%s", code, frag)
+	}
+	if code, _ := v.do("POST", "/train/more", url.Values{"seq": {"x"}}); code != 400 {
+		t.Errorf("bad seq: %d, want 400", code)
+	}
+}
+
+func TestLearnMoreFromHome(t *testing.T) {
+	v := newEnv(t)
+	v.limitUsed()
+	_, home := v.do("GET", "/", nil)
+	if !strings.Contains(home, `name="more"`) || !strings.Contains(home, "Learn 1 more") {
+		t.Fatalf("home without Learn more:\n%s", home)
+	}
+	v.do("POST", "/train/white", url.Values{"more": {"1"}})
+	if _, page := v.do("GET", "/train", nil); attr(t, page, "data-mode") == "done" {
+		t.Fatalf("Learn more from home did not start training:\n%s", page)
+	}
+}

@@ -4,7 +4,11 @@
 <section class="side">
   <h2>{{title .Side}}</h2>
   <p class="counts"><span data-due="{{.Due}}"><b>{{.Due}}</b> due</span> · <span data-new="{{.NewToday}}"><b>{{.NewToday}}</b> new today</span></p>
+  {{- if .More}}
+  <form method="post" action="/train/{{.Side}}"><button class="primary" name="more" value="1">Learn {{.More}} more</button></form>
+  {{- else}}
   <form method="post" action="/train/{{.Side}}"><button class="primary">Train {{.Side}}</button></form>
+  {{- end}}
   <ul class="chapters">
   {{range .Chapters}}
     <li><form method="post" action="/train/{{$side}}">
